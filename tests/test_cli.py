@@ -286,3 +286,31 @@ def test_build_config_show_has_no_store_fields():
     opts = Options("show", Path("a.md"), "127.0.0.1", "localhost", 0, None, None, True, None, 4100)
     cfg = build_config(opts, "x", "T", context=CTX, store_key="K" * 43, store_key_path="/s/store.key")
     assert not {"draft_id", "store_port", "store_key", "store_key_path"} & set(cfg)
+
+
+def test_show_may_use_the_store_port_as_its_port():
+    p = build_parser()
+    opts = resolve_options(p.parse_args(["show", "f.md", "--port", "4300", "--store-port", "4300"]), {})
+    assert (opts.port, opts.store_port) == (4300, 4300)
+    assert resolve_options(p.parse_args(["show", "f.md"]), {"BP_PORT": "27182"}).port == 27182
+
+
+def test_write_runs_without_a_home_directory(monkeypatch, capsys):
+    import bp.cli as cli
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
+
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+    monkeypatch.setattr(Path, "home", staticmethod(no_home))
+    seen = {}
+    real = cli.build_config
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(cli, "build_config", spy)
+    assert main(["write", "--no-open", "--timeout", "0.2"]) == 124
+    assert "Beautiful Prompter is waiting at" in capsys.readouterr().err
+    assert seen["store_key"] is None
+    assert isinstance(seen["store_key_path"], str) and seen["store_key_path"]

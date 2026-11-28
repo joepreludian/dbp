@@ -91,7 +91,7 @@ def resolve_options(args: argparse.Namespace, env: Mapping[str, str]) -> Options
             raise UsageError(f"BP_STORE_PORT must be an integer, got {store_raw!r}") from exc
     if not 1 <= store_port <= 65535:
         raise UsageError(f"store port must be between 1 and 65535, got {store_port}")
-    if port != 0 and port == store_port:
+    if args.mode == "write" and port != 0 and port == store_port:
         raise UsageError(f"port and store port must differ, both are {port}")
     return Options(
         mode=args.mode,
@@ -280,7 +280,11 @@ def run(opts: Options) -> int:
     if opts.mode == "write":
         from bp.store import StoreListener, key_path, load_or_create_key
 
-        store_path = str(key_path(os.environ))
+        try:
+            store_path = str(key_path(os.environ))
+        except (OSError, RuntimeError, ValueError):
+            # No home directory: no key and no store, but bp still works.
+            store_path = "~/.local/state/beautiful-prompter/store.key"
         store_key = load_or_create_key(os.environ)
         if store_key:
             store = StoreListener(opts.bind, opts.store_port, store_key)
