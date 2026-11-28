@@ -112,12 +112,15 @@ def _repo(tmp_path):
     return tmp_path
 
 
-def test_detect_context_plain_directory(tmp_path):
+def test_detect_context_plain_directory(tmp_path, monkeypatch):
     from bp.cli import detect_context
 
+    import bp.cli as cli
+
+    monkeypatch.setattr(cli.socket, "gethostname", lambda: "box.example.org")
     d = tmp_path / "plain"
     d.mkdir()
-    assert detect_context(d) == {"folder": "plain", "path": str(d), "repo": None, "branch": None}
+    assert detect_context(d) == {"folder": "plain", "path": str(d), "repo": None, "branch": None, "host": "box"}
 
 
 def test_detect_context_repo_with_remote(tmp_path):
@@ -163,7 +166,10 @@ def test_detect_context_timeout_falls_back(tmp_path, monkeypatch):
         raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 0))
 
     monkeypatch.setattr(cli.subprocess, "run", fake_run)
-    assert cli.detect_context(tmp_path) == {"folder": tmp_path.name, "path": str(tmp_path), "repo": None, "branch": None}
+    monkeypatch.setattr(cli.socket, "gethostname", lambda: "box.example.org")
+    assert cli.detect_context(tmp_path) == {
+        "folder": tmp_path.name, "path": str(tmp_path), "repo": None, "branch": None, "host": "box",
+    }
     assert len(calls) == 1
 
 
@@ -173,7 +179,7 @@ def test_build_config_includes_context(tmp_path):
     opts = Options("write", None, "127.0.0.1", "localhost", 0, None, None, True, None)
     ctx = {"folder": "f", "path": "/f", "repo": None, "branch": None}
     assert build_config(opts, None, "T", context=ctx)["context"] == ctx
-    assert set(build_config(opts, None, "T")["context"]) == {"folder", "path", "repo", "branch"}
+    assert set(build_config(opts, None, "T")["context"]) == {"folder", "path", "repo", "branch", "host"}
 
 
 def test_repo_slug_never_includes_userinfo_or_port():
@@ -207,3 +213,49 @@ def test_detect_context_shares_one_deadline(tmp_path, monkeypatch):
     ctx = cli.detect_context(tmp_path)
     assert ctx["repo"] is None and ctx["branch"] is None
     assert len(calls) == 2
+
+
+def test_store_port_default_env_and_flag():
+    p = build_parser()
+    assert resolve_options(p.parse_args(["write"]), {}).store_port == 27182
+    assert resolve_options(p.parse_args(["write"]), {"BP_STORE_PORT": "4100"}).store_port == 4100
+    args = p.parse_args(["write", "--store-port", "4200"])
+    assert resolve_options(args, {"BP_STORE_PORT": "4100"}).store_port == 4200
+    assert resolve_options(p.parse_args(["show", "f.md", "--store-port", "4200"]), {}).store_port == 4200
+
+
+@pytest.mark.parametrize("argv,env", [
+    (["write", "--store-port", "0"], {}),
+    (["write", "--store-port", "70000"], {}),
+    (["write", "--store-port", "-1"], {}),
+    (["write"], {"BP_STORE_PORT": "abc"}),
+    (["write"], {"BP_STORE_PORT": "0"}),
+    (["write", "--port", "4300", "--store-port", "4300"], {}),
+    (["write", "--port", "4300"], {"BP_STORE_PORT": "4300"}),
+])
+def test_bad_store_port_is_usage_error(argv, env):
+    with pytest.raises(UsageError):
+        resolve_options(build_parser().parse_args(argv), env)
+
+
+def test_bad_store_port_exits_2(capsys):
+    assert main(["write", "--no-open", "--store-port", "0"]) == 2
+    assert "store port" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("raw,want", [
+    ("Jon-T.local", "Jon-T"), ("lima-dev-k-spec-main", "lima-dev-k-spec-main"),
+    ("box.example.org", "box"), ("", None), (".local", None),
+])
+def test_short_hostname(monkeypatch, raw, want):
+    import bp.cli as cli
+    monkeypatch.setattr(cli.socket, "gethostname", lambda: raw)
+    assert cli.short_hostname() == want
+
+
+def test_short_hostname_never_raises(monkeypatch):
+    import bp.cli as cli
+    def boom():
+        raise OSError("no name")
+    monkeypatch.setattr(cli.socket, "gethostname", boom)
+    assert cli.short_hostname() is None

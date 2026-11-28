@@ -6,6 +6,7 @@ import argparse
 import os
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 from bp import __version__
 
 DEFAULT_BIND = "127.0.0.1"
+DEFAULT_STORE_PORT = 27182
 DEFAULT_URL_HOST = "localhost"
 MIN_PYTHON = (3, 10)
 GIT_TIMEOUT = 2.0  # seconds; a slow or hung git must not delay the page noticeably
@@ -39,12 +41,14 @@ class Options:
     output: Path | None
     open_browser: bool
     title: str | None
+    store_port: int = DEFAULT_STORE_PORT
 
 
 def _add_common(sub: argparse.ArgumentParser) -> None:
     sub.add_argument("--bind", help="address to listen on (env BP_BIND, default 127.0.0.1)")
     sub.add_argument("--url-host", help="host to print in the URL (env BP_URL_HOST, default localhost)")
     sub.add_argument("--port", type=int, help="port to listen on (env BP_PORT, default: a free port)")
+    sub.add_argument("--store-port", type=int, help="port of the shared prompt store (env BP_STORE_PORT, default 27182)")
     sub.add_argument("--timeout", type=float, help="give up after this many seconds")
     sub.add_argument("--output", type=Path, help="also write the answer to this file")
     sub.add_argument("--no-open", action="store_true", help="do not try to open a local browser")
@@ -77,6 +81,18 @@ def resolve_options(args: argparse.Namespace, env: Mapping[str, str]) -> Options
             raise UsageError(f"BP_PORT must be an integer, got {port_raw!r}") from exc
     if not 0 <= port <= 65535:
         raise UsageError(f"port must be between 0 and 65535, got {port}")
+    if args.store_port is not None:
+        store_port = args.store_port
+    else:
+        store_raw = env.get("BP_STORE_PORT", str(DEFAULT_STORE_PORT))
+        try:
+            store_port = int(store_raw)
+        except ValueError as exc:
+            raise UsageError(f"BP_STORE_PORT must be an integer, got {store_raw!r}") from exc
+    if not 1 <= store_port <= 65535:
+        raise UsageError(f"store port must be between 1 and 65535, got {store_port}")
+    if port != 0 and port == store_port:
+        raise UsageError(f"port and store port must differ, both are {port}")
     return Options(
         mode=args.mode,
         file=getattr(args, "file", None),
@@ -87,6 +103,7 @@ def resolve_options(args: argparse.Namespace, env: Mapping[str, str]) -> Options
         output=args.output,
         open_browser=not args.no_open,
         title=args.title,
+        store_port=store_port,
     )
 
 
@@ -192,13 +209,21 @@ def _git_output(cwd: Path, deadline: float, *args: str) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
+def short_hostname() -> str | None:
+    """This machine's host name up to the first dot, or None. Never raises."""
+    try:
+        return socket.gethostname().split(".", 1)[0] or None
+    except Exception:
+        return None
+
+
 def detect_context(cwd: Path) -> dict:
     """Folder, repository and branch for the page header. Never raises.
 
     All git calls share one GIT_TIMEOUT budget; the first that runs out ends
     detection with whatever was found so far.
     """
-    context: dict = {"folder": cwd.name, "path": str(cwd), "repo": None, "branch": None}
+    context: dict = {"folder": cwd.name, "path": str(cwd), "repo": None, "branch": None, "host": short_hostname()}
     deadline = time.monotonic() + GIT_TIMEOUT
     try:
         if _git_output(cwd, deadline, "rev-parse", "--is-inside-work-tree") != "true":

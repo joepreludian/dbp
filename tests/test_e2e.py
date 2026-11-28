@@ -183,6 +183,6 @@ def test_write_page_embeds_working_directory_context():
     begin = html.index('id="bp-config">') + len('id="bp-config">')
     cfg = json.loads(html[begin:html.index("</script>", begin)])
     assert cfg["context"]["folder"] == "src" and cfg["context"]["path"].endswith("/src")
-    assert set(cfg["context"]) == {"folder", "path", "repo", "branch"}
+    assert set(cfg["context"]) == {"folder", "path", "repo", "branch", "host"}
     assert post(port, "/cancel", {"k": token}) == 200
     assert finish(proc)[0] == 1
