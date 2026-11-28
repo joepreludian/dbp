@@ -408,3 +408,22 @@ def test_dead_process_message_points_at_unsent_when_saved():
 def test_store_calls_never_block_the_sent_screen():
     send = _function(_script(render_page(WRITE)), "send")
     assert "await" not in send
+
+
+def test_kept_requires_a_confirmed_save():
+    kept = _function(_script(render_page(WRITE)), "kept")
+    for part in ['cfg.mode === "write"', 'store.state === "ready"', "!refused", "!parking", "!moving",
+                 '$("editor").value === saved']:
+        assert part in kept, part
+
+
+def test_send_does_not_remove_an_unparked_prompt():
+    send = _function(_script(render_page(WRITE)), "send")
+    assert 'if (!parking) storeCall("save"' in send
+    assert 'storeCall("release")' in send
+
+
+def test_a_sent_prompt_is_never_saved_late():
+    script = _script(render_page(WRITE))
+    assert "if (done) return" in _function(script, "saveDraft")
+    assert "if (done) return" in _function(script, "applyOpen")

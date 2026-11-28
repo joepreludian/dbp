@@ -308,6 +308,7 @@
   }
 
   function saveDraft() {
+    if (done) return Promise.resolve();
     if (store.state !== "ready" || parking || moving) return Promise.resolve();
     var text = $("editor").value;
     return storeCall("save", { text: $("editor").value, origin: cfg.context || {} }).then(function (reply) {
@@ -325,6 +326,7 @@
   }
 
   function applyOpen(reply) {
+    if (done) return;
     parking = false;
     moving = false;
     $("editor").readOnly = false;
@@ -580,7 +582,8 @@
   var cancelledKept = false;
 
   function kept() {
-    return cfg.mode === "write" && store.state === "ready" && source().value.trim() !== "";
+    return cfg.mode === "write" && store.state === "ready" && !refused && !parking && !moving &&
+      $("editor").value.trim() !== "" && $("editor").value === saved;
   }
 
   function finish(kind) {
@@ -621,7 +624,7 @@
     refresh();
     post("/answer", { text: source().value }).then(function () {
       if (cfg.mode === "write") {
-        storeCall("save", { text: "", origin: cfg.context || {} }).catch(function () {});
+        if (!parking) storeCall("save", { text: "", origin: cfg.context || {} }).catch(function () {});
         storeCall("release").catch(function () {});
       }
       finish("sent");
