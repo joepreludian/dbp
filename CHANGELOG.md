@@ -6,6 +6,8 @@ All notable changes to Beautiful Prompter are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-11-28
+
 ### Added
 - Write mode saves the prompt in the browser on every keystroke and brings it
   back when the same page is reopened.
@@ -19,6 +21,8 @@ All notable changes to Beautiful Prompter are recorded here. The format follows
 ### Changed
 - Cancel keeps the text: it shows up under Unsent the next time.
 - The header context and each unsent prompt record the machine's host name.
+- CI names each test as it runs, fails a test stuck for two minutes and stops
+  the test step after six.
 
 ## [0.4.0] - 2026-11-21
 
