@@ -5,6 +5,7 @@ import urllib.request
 import pytest
 
 from bp.server import Outcome, PrompterServer
+from bp.store import StoreListener
 
 CFG = {"mode": "write", "token": "tok-123", "title": None, "version": "0"}
 
@@ -131,3 +132,28 @@ def test_fixed_port_can_be_reused_immediately():
     second = PrompterServer(dict(CFG), "127.0.0.1", port)
     assert second.port == port
     second.close()
+
+
+def test_start_makes_the_server_the_store_holder(free_port):
+    store = StoreListener("127.0.0.1", free_port(), "K" * 43)
+    server = PrompterServer(dict(CFG), "127.0.0.1", 0, store=store)
+    server.start()
+    assert store.holding is True
+    server.close()
+    assert store.holding is False
+
+
+def test_page_request_takes_over_a_freed_store_port(free_port):
+    port = free_port()
+    first = StoreListener("127.0.0.1", port, "K" * 43)
+    assert first.ensure() is True
+    store = StoreListener("127.0.0.1", port, "K" * 43)
+    server = PrompterServer(dict(CFG), "127.0.0.1", 0, store=store)
+    server.start()
+    try:
+        assert store.holding is False
+        first.close()
+        assert get(server, "/")[0] == 403 and store.holding is False       # no token, no takeover
+        assert get(server, "/?k=tok-123")[0] == 200 and store.holding is True
+    finally:
+        server.close()

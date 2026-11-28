@@ -186,3 +186,64 @@ def test_write_page_embeds_working_directory_context():
     assert set(cfg["context"]) == {"folder", "path", "repo", "branch", "host"}
     assert post(port, "/cancel", {"k": token}) == 200
     assert finish(proc)[0] == 1
+
+
+def page_config(port, token):
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/?k={token}", timeout=5) as res:
+        html = res.read().decode()
+    begin = html.index('id="bp-config">') + len('id="bp-config">')
+    return json.loads(html[begin:html.index("</script>", begin)])
+
+
+def store_answers(store_port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{store_port}/", timeout=5) as res:
+            return res.read().decode()
+    except OSError:
+        return None
+
+
+def test_write_run_serves_the_store_page_with_the_machine_key():
+    store_port = int(os.environ["BP_STORE_PORT"])
+    proc, _, _, port, token = start("write")
+    cfg = page_config(port, token)
+    key = (Path(os.environ["XDG_STATE_HOME"]) / "beautiful-prompter" / "store.key").read_text().strip()
+    assert (cfg["store_port"], cfg["store_key"]) == (store_port, key)
+    assert key in store_answers(store_port) and token not in store_answers(store_port)
+    assert post(port, "/cancel", {"k": token}) == 200
+    assert finish(proc)[0] == 1 and store_answers(store_port) is None
+
+
+def test_second_write_run_shares_the_key_and_takes_over_the_store():
+    store_port = int(os.environ["BP_STORE_PORT"])
+    first, _, _, port1, token1 = start("write")
+    second, _, _, port2, token2 = start("write")
+    assert page_config(port1, token1)["store_key"] == page_config(port2, token2)["store_key"]
+    assert post(port1, "/cancel", {"k": token1}) == 200
+    finish(first)
+    page_config(port2, token2)  # a page request makes the survivor take the port
+    assert store_answers(store_port) is not None
+    second.send_signal(signal.SIGINT)
+    finish(second)
+
+
+def test_show_run_does_not_listen_on_the_store_port(tmp_path):
+    doc = tmp_path / "d.md"
+    doc.write_text("x", encoding="utf-8")
+    proc, _, _, port, token = start("show", str(doc))
+    assert "store_port" not in page_config(port, token)
+    assert store_answers(int(os.environ["BP_STORE_PORT"])) is None
+    proc.send_signal(signal.SIGINT)
+    finish(proc)
+
+
+def test_write_run_without_a_key_file_still_answers(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    proc, _, _, port, token = start("write", env={"XDG_STATE_HOME": str(blocker)})
+    cfg = page_config(port, token)
+    assert cfg["store_key"] is None and cfg["store_port"] is None
+    assert cfg["store_key_path"] == str(blocker / "beautiful-prompter" / "store.key")
+    assert store_answers(int(os.environ["BP_STORE_PORT"])) is None
+    assert post(port, "/answer", {"k": token, "text": "ok"}) == 200
+    assert finish(proc)[0] == 0

@@ -238,7 +238,14 @@ def detect_context(cwd: Path) -> dict:
     return context
 
 
-def build_config(opts: Options, document: str | None, token: str, context: dict | None = None) -> dict:
+def build_config(
+    opts: Options,
+    document: str | None,
+    token: str,
+    context: dict | None = None,
+    store_key: str | None = None,
+    store_key_path: str | None = None,
+) -> dict:
     config: dict = {"mode": opts.mode, "token": token, "title": opts.title, "version": __version__}
     config["context"] = context if context is not None else detect_context(Path.cwd())
     if opts.mode == "show":
@@ -250,6 +257,13 @@ def build_config(opts: Options, document: str | None, token: str, context: dict 
             file_size=len(document.encode("utf-8")),
             is_markdown=opts.file.suffix.lower() in (".md", ".markdown"),
         )
+    else:
+        config.update(
+            draft_id=secrets.token_urlsafe(9),
+            store_key=store_key,
+            store_port=opts.store_port if store_key else None,
+            store_key_path=store_key_path,
+        )
     return config
 
 
@@ -260,9 +274,22 @@ def run(opts: Options) -> int:
     if opts.output is not None:
         prepare_output(opts.output)
     token = secrets.token_urlsafe(32)
+    store_key: str | None = None
+    store_path: str | None = None
+    store = None
+    if opts.mode == "write":
+        from bp.store import StoreListener, key_path, load_or_create_key
+
+        store_path = str(key_path(os.environ))
+        store_key = load_or_create_key(os.environ)
+        if store_key:
+            store = StoreListener(opts.bind, opts.store_port, store_key)
     try:
-        server = PrompterServer(build_config(opts, document, token), opts.bind, opts.port)
+        config = build_config(opts, document, token, store_key=store_key, store_key_path=store_path)
+        server = PrompterServer(config, opts.bind, opts.port, store=store)
     except OSError as exc:
+        if store is not None:
+            store.close()
         if opts.port:
             raise UsageError(f"port {opts.port} in use or unavailable on {opts.bind}") from exc
         raise UsageError(f"cannot listen on {opts.bind}: {exc}") from exc

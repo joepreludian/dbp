@@ -11,6 +11,7 @@ from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
 from bp.page import render_page
+from bp.store import StoreListener
 
 MAX_BODY_BYTES = 64 * 1024 * 1024
 
@@ -67,6 +68,8 @@ class _Handler(BaseHTTPRequestHandler):
         if parts.path != "/":
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
             return
+        if self.server.store is not None:
+            self.server.store.ensure()
         self._send(HTTPStatus.OK, self.server.page, "text/html; charset=utf-8")
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib naming
@@ -107,8 +110,9 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True  # a fixed BP_PORT must work again right after a run exits
 
-    def __init__(self, address: tuple[str, int], token: str, page: bytes) -> None:
+    def __init__(self, address: tuple[str, int], token: str, page: bytes, store: StoreListener | None = None) -> None:
         super().__init__(address, _Handler)
+        self.store = store
         self.token = token
         self.page = page
         self.done = threading.Event()
@@ -127,15 +131,18 @@ class _Server(ThreadingHTTPServer):
 class PrompterServer:
     """Serve the page on ``bind:port`` and wait for exactly one answer or cancel."""
 
-    def __init__(self, config: dict, bind: str, port: int) -> None:
+    def __init__(self, config: dict, bind: str, port: int, store: StoreListener | None = None) -> None:
         self.token: str = config["token"]
         page = render_page(config).encode("utf-8")
-        self._server = _Server((bind, port), self.token, page)
+        self._store = store
+        self._server = _Server((bind, port), self.token, page, store)
         self.port: int = self._server.server_address[1]
         self._thread: threading.Thread | None = None
         self._closed = False
 
     def start(self) -> None:
+        if self._store is not None:
+            self._store.ensure()
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -152,3 +159,5 @@ class PrompterServer:
             self._server.shutdown()
             self._thread.join()
         self._server.server_close()
+        if self._store is not None:
+            self._store.close()

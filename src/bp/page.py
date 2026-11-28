@@ -23,3 +23,11 @@ def load_template() -> str:
 
 def render_page(config: dict) -> str:
     return load_template().replace(PLACEHOLDER, embed_json(config))
+
+
+STORE_PLACEHOLDER = "__BP_STORE_CONFIG__"
+
+
+def render_store(key: str) -> str:
+    template = resources.files("bp").joinpath("store.html").read_text(encoding="utf-8")
+    return template.replace(STORE_PLACEHOLDER, embed_json({"key": key, "v": 1}))

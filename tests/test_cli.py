@@ -1,3 +1,4 @@
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -259,3 +260,29 @@ def test_short_hostname_never_raises(monkeypatch):
         raise OSError("no name")
     monkeypatch.setattr(cli.socket, "gethostname", boom)
     assert cli.short_hostname() is None
+
+
+CTX = {"folder": "f", "path": "/f", "repo": None, "branch": None, "host": "box"}
+
+
+def test_build_config_write_has_draft_and_store_fields():
+    from bp.cli import Options, build_config
+    opts = Options("write", None, "127.0.0.1", "localhost", 0, None, None, True, None, 4100)
+    a = build_config(opts, None, "TOKEN", context=CTX, store_key="K" * 43, store_key_path="/s/store.key")
+    b = build_config(opts, None, "TOKEN", context=CTX, store_key="K" * 43, store_key_path="/s/store.key")
+    assert re.fullmatch(r"[A-Za-z0-9_-]{12}", a["draft_id"]) and a["draft_id"] != b["draft_id"]
+    assert (a["store_port"], a["store_key"], a["store_key_path"]) == (4100, "K" * 43, "/s/store.key")
+
+
+def test_build_config_write_without_key_has_no_store():
+    from bp.cli import Options, build_config
+    opts = Options("write", None, "127.0.0.1", "localhost", 0, None, None, True, None, 4100)
+    cfg = build_config(opts, None, "T", context=CTX, store_key=None, store_key_path="/s/store.key")
+    assert cfg["store_port"] is None and cfg["store_key"] is None and cfg["store_key_path"] == "/s/store.key"
+
+
+def test_build_config_show_has_no_store_fields():
+    from bp.cli import Options, build_config
+    opts = Options("show", Path("a.md"), "127.0.0.1", "localhost", 0, None, None, True, None, 4100)
+    cfg = build_config(opts, "x", "T", context=CTX, store_key="K" * 43, store_key_path="/s/store.key")
+    assert not {"draft_id", "store_port", "store_key", "store_key_path"} & set(cfg)
