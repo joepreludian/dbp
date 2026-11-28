@@ -7,12 +7,181 @@
 </head>
 <body>
 <script>
-(function () {
-  "use strict";
-  var cfg = JSON.parse(document.getElementById("bp-store-config").textContent);
-  if (cfg.v !== 1) return;
+"use strict";
+// The only code that touches localStorage. Entries live under bp:draft:<id>
+// as {v: 1, id, text, updated, origin}. Requests are answered only when they
+// come from the parent, from this host name, and carry the store key.
+
+var PREFIX = "bp:draft:";
+var TITLE_MAX = 200;
+var MARKERS = /^(?:\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+))+/;
+
+var cfg = JSON.parse(document.getElementById("bp-store-config").textContent);
+var held = null; // the id this page holds, or null
+
+function storage() {
+  return window.localStorage; // may throw when storage is blocked
+}
+
+function readEntry(ls, id) {
+  var raw = ls.getItem(PREFIX + id);
+  if (raw === null) return null;
+  var e;
+  try {
+    e = JSON.parse(raw);
+  } catch (err) {
+    return null;
+  }
+  if (!e || typeof e !== "object" || e.v !== 1 || e.id !== id) return null;
+  if (typeof e.text !== "string" || typeof e.updated !== "number") return null;
+  return e;
+}
+
+function allIds(ls) {
+  var ids = [];
+  for (var i = 0; i < ls.length; i++) {
+    var k = ls.key(i);
+    if (typeof k === "string" && k.indexOf(PREFIX) === 0) ids.push(k.slice(PREFIX.length));
+  }
+  return ids;
+}
+
+function titleOf(text) {
+  var lines = text.split(/\r?\n/);
+  var title = "";
+  for (var i = 0; i < lines.length && !title; i++) {
+    title = lines[i].replace(MARKERS, "").trim();
+  }
+  for (var j = 0; j < lines.length && !title; j++) {
+    title = lines[j].trim();
+  }
+  return Array.from(title).slice(0, TITLE_MAX).join("");
+}
+
+function summaries(ls, heldByOthers) {
+  var out = [];
+  var ids = allIds(ls);
+  for (var i = 0; i < ids.length; i++) {
+    if (ids[i] === held) continue;
+    var e = readEntry(ls, ids[i]);
+    if (!e) continue;
+    out.push({
+      id: e.id,
+      title: titleOf(e.text),
+      size: e.text.length,
+      updated: e.updated,
+      origin: e.origin,
+      held: heldByOthers.has(e.id),
+    });
+  }
+  out.sort(function (a, b) {
+    return b.updated - a.updated || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  });
+  return out;
+}
+
+// Every reply that carries `others` goes through here. `act` runs once we know
+// which ids other pages hold, reads storage then, and returns the reply fields.
+function withOthers(act, answer) {
+  var heldByOthers = new Set(); // no presence yet: nobody else holds anything
+  var fields;
+  try {
+    var ls = storage();
+    fields = act(ls, heldByOthers);
+    fields.others = summaries(ls, heldByOthers);
+  } catch (err) {
+    answer({ ok: false, error: "blocked" });
+    return;
+  }
+  fields.ok = true;
+  answer(fields);
+}
+
+function writeError(err) {
+  return err && err.name === "QuotaExceededError" ? "quota" : "blocked";
+}
+
+function isId(id) {
+  return typeof id === "string" && id.length > 0;
+}
+
+var ops = {
+  open: function (msg, answer) {
+    if (!isId(msg.id)) return answer({ ok: false, error: "op" });
+    held = msg.id;
+    withOthers(function (ls) {
+      return { own: readEntry(ls, held) };
+    }, answer);
+  },
+  list: function (msg, answer) {
+    withOthers(function (ls) {
+      return { own: held === null ? null : readEntry(ls, held) };
+    }, answer);
+  },
+  save: function (msg, answer) {
+    if (held === null || typeof msg.text !== "string") return answer({ ok: false, error: "op" });
+    var ls;
+    try {
+      ls = storage();
+    } catch (err) {
+      return answer({ ok: false, error: "blocked" });
+    }
+    try {
+      if (msg.text.trim() === "") {
+        ls.removeItem(PREFIX + held);
+      } else {
+        var entry = { v: 1, id: held, text: msg.text, updated: Date.now(), origin: msg.origin };
+        ls.setItem(PREFIX + held, JSON.stringify(entry));
+      }
+    } catch (err) {
+      return answer({ ok: false, error: writeError(err) });
+    }
+    answer({ ok: true });
+  },
+  remove: function (msg, answer) {
+    var ids = Array.isArray(msg.ids) ? msg.ids : [];
+    withOthers(function (ls, heldByOthers) {
+      var removed = [];
+      for (var i = 0; i < ids.length; i++) {
+        var id = ids[i];
+        if (!isId(id) || id === held || heldByOthers.has(id)) continue;
+        if (removed.indexOf(id) !== -1 || !readEntry(ls, id)) continue;
+        ls.removeItem(PREFIX + id);
+        removed.push(id);
+      }
+      return { removed: removed };
+    }, answer);
+  },
+};
+
+function hostOf(origin) {
+  try {
+    return new URL(origin).hostname;
+  } catch (err) {
+    return null;
+  }
+}
+
+if (cfg && cfg.v === 1 && typeof cfg.key === "string") {
+  window.addEventListener("message", function (event) {
+    var msg = event.data;
+    if (event.source !== window.parent) return;
+    if (hostOf(event.origin) !== location.hostname) return;
+    if (!msg || typeof msg !== "object" || msg.bp !== "store" || msg.key !== cfg.key) return;
+    var origin = event.origin;
+    var seq = msg.seq;
+    function answer(fields) {
+      fields.bp = "store";
+      fields.type = "reply";
+      fields.seq = seq;
+      window.parent.postMessage(fields, origin);
+    }
+    var op = Object.prototype.hasOwnProperty.call(ops, msg.op) ? ops[msg.op] : null;
+    if (!op) return answer({ ok: false, error: "op" });
+    op(msg, answer);
+  });
   window.parent.postMessage({ bp: "store", type: "ready", v: 1 }, "*");
-})();
+}
 </script>
 </body>
 </html>
