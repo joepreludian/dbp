@@ -182,6 +182,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var done = false;
   var busy = false;
+  var sentText = null; // the text /answer accepted
 
   function source() { return cfg.mode === "write" ? $("editor") : $("answer"); }
 
@@ -326,7 +327,16 @@
   }
 
   function applyOpen(reply) {
-    if (done) return;
+    if (done) {
+      // Finished while the store was (re)connecting: let go of the prompt, and
+      // drop the stored copy only when it is exactly the text that was sent.
+      store.state = "ready";
+      if (reply.ok && reply.own && reply.own.text === sentText) {
+        storeCall("save", { text: "", origin: cfg.context || {} }).catch(function () {});
+      }
+      storeCall("release").catch(function () {});
+      return;
+    }
     parking = false;
     moving = false;
     $("editor").readOnly = false;
@@ -376,14 +386,21 @@
   }
 
   function applyChanged(msg) {
-    if ("own" in msg && $("editor").value === saved) {
-      var text = msg.own ? msg.own.text : "";
+    if ("own" in msg) {
       var editor = $("editor");
-      editor.value = text;
-      saved = text;
-      editor.selectionStart = editor.selectionEnd = text.length;
-      refresh();
-      if (!$("preview").hidden) renderMarkdown($("preview"), text);
+      // Blank text is stored as "": a whitespace-only editor is confirmed blank.
+      var current = editor.value.trim() ? editor.value : "";
+      var text = msg.own ? msg.own.text : "";
+      if (current === saved) {
+        // Only a real change touches the editor, so the caret stays put.
+        if (text !== current) {
+          editor.value = text;
+          editor.selectionStart = editor.selectionEnd = text.length;
+          refresh();
+          if (!$("preview").hidden) renderMarkdown($("preview"), text);
+        }
+        saved = text;
+      }
     }
     if (msg.others) setUnsent(msg.others);
   }
@@ -500,7 +517,7 @@
   // so it must have the editor's text: wait for a save round when it does not.
   // A blank editor's save goes first too, so deleted text is not parked.
   function takeDraft(id) {
-    if (store.state !== "ready" || parking || moving) return;
+    if (done || busy || store.state !== "ready" || parking || moving) return;
     var editor = $("editor");
     if (editor.value !== saved) {
       saveDraft().then(function (reply) {
@@ -513,7 +530,7 @@
     take();
 
     function take() {
-      if (store.state !== "ready" || parking || moving) return;
+      if (done || busy || store.state !== "ready" || parking || moving) return;
       moving = true;
       editor.readOnly = true;
       storeCall("take", { from: id }).then(function (reply) {
@@ -539,7 +556,12 @@
         applyChanged({ own: reply.own, others: reply.others });
         moving = false;
         editor.readOnly = false;
-      }).catch(showStoreDown);
+      }).catch(function () {
+        // State "down" blocks saves; a reconnect goes through applyOpen.
+        moving = false;
+        editor.readOnly = false;
+        showStoreDown();
+      });
     }
   }
 
@@ -622,7 +644,9 @@
     $("error").hidden = true;
     $("send").textContent = "Sending...";
     refresh();
-    post("/answer", { text: source().value }).then(function () {
+    var text = source().value;
+    post("/answer", { text: text }).then(function () {
+      sentText = text;
       if (cfg.mode === "write") {
         if (!parking) storeCall("save", { text: "", origin: cfg.context || {} }).catch(function () {});
         storeCall("release").catch(function () {});
@@ -739,7 +763,7 @@
         // The store page lets go of the draft on pagehide, also when this page
         // goes into the back/forward cache: take it again on the way back.
         window.addEventListener("pageshow", function (e) {
-          if (!e.persisted || store.state !== "ready") return;
+          if (!e.persisted || done || store.state !== "ready") return;
           store.state = "loading";
           storeCall("open", { id: cfg.draft_id }).then(applyOpen, showStoreDown);
         });

@@ -238,7 +238,40 @@ def test_store_starts_only_in_write_mode():
 
 def test_text_from_the_store_never_replaces_unconfirmed_typing():
     changed = _function(_script(render_page(WRITE)), "applyChanged")
-    assert '"own" in msg && $("editor").value === saved' in changed
+    # blank text is stored as "": a whitespace-only editor counts as confirmed blank
+    assert 'var current = editor.value.trim() ? editor.value : "";' in changed
+    assert "if (current === saved) {" in changed
+    assert changed.index("if (current === saved) {") < changed.index("editor.value = text")
+
+
+def test_text_from_the_store_leaves_the_caret_alone_when_it_is_the_same():
+    changed = _function(_script(render_page(WRITE)), "applyChanged")
+    guard = changed.index("if (text !== current) {")
+    for part in ["editor.value = text", "editor.selectionStart = editor.selectionEnd = text.length"]:
+        assert changed.index(part) > guard, part
+
+
+def test_no_take_while_sending_or_after_finishing():
+    take = _function(_script(render_page(WRITE)), "takeDraft")
+    assert take.count('if (done || busy || store.state !== "ready" || parking || moving) return;') == 2
+
+
+def test_a_failed_resync_unlocks_the_editor():
+    take = _function(_script(render_page(WRITE)), "takeDraft")
+    resync = take[take.index("function resync()"):]
+    catch = resync[resync.index(".catch("):]
+    assert catch.index("moving = false") < catch.index("showStoreDown()")
+    assert catch.index("editor.readOnly = false") < catch.index("showStoreDown()")
+
+
+def test_a_finished_page_does_not_hold_its_prompt_again():
+    script = _script(render_page(WRITE))
+    assert "if (!e.persisted || done || store.state !== \"ready\") return;" in script
+    opened = _function(script, "applyOpen")
+    branch = opened[opened.index("if (done) {"):opened.index("parking = false")]
+    assert 'storeCall("release")' in branch
+    assert "reply.own.text === sentText" in branch
+    assert "sentText = text" in _function(script, "send")
 
 
 def test_retry_asks_the_own_process_without_touching_the_editor():
@@ -350,7 +383,8 @@ def test_no_save_lands_while_a_take_is_in_flight():
     # unconfirmed text is saved first, then saves and typing stop until take answers
     assert take.index("saveDraft()") < take.index("moving = true;") < take.index('storeCall("take"')
     assert take.index("editor.readOnly = true;") < take.index('storeCall("take"')
-    assert take.count("moving = false;") == 2 and take.count("editor.readOnly = false;") == 2  # reply, resync
+    # reply, resync, failed resync
+    assert take.count("moving = false;") == 3 and take.count("editor.readOnly = false;") == 3
     assert "Array.isArray(reply.others)" in take
     assert "Array.isArray(reply.others)" in _function(script, "removeDrafts")
 
@@ -362,7 +396,7 @@ def test_a_timed_out_take_resyncs_before_saving_again():
     # the editor gets what the store holds before saves and typing come back
     assert resync.index('storeCall("list")') < resync.index("applyChanged({ own: reply.own, others: reply.others });")
     assert resync.index("applyChanged(") < resync.index("moving = false;") < resync.index("editor.readOnly = false;")
-    assert ".catch(showStoreDown);" in resync
+    assert ".catch(function () {" in resync and "showStoreDown();" in resync
     assert "moving = false;" in _function(_script(render_page(WRITE)), "applyOpen")
 
 
@@ -426,4 +460,4 @@ def test_send_does_not_remove_an_unparked_prompt():
 def test_a_sent_prompt_is_never_saved_late():
     script = _script(render_page(WRITE))
     assert "if (done) return" in _function(script, "saveDraft")
-    assert "if (done) return" in _function(script, "applyOpen")
+    assert "if (done) {" in _function(script, "applyOpen")
