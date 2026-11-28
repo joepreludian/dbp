@@ -9,13 +9,15 @@ CI = ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 
 REQUIRED_CI = [
-    "ubuntu-latest", "macos-latest", '"3.10"', '"3.14"', "python -m pytest -v -rfEs --durations=20 --timeout=60 --timeout-method=thread", "pytest-timeout", "timeout-minutes:",
+    "ubuntu-latest", "macos-latest", '"3.10"', '"3.14"', "python -m pytest -v -rfEs --durations=20\n", "pytest-timeout", "timeout-minutes:",
+    'PYTEST_ADDOPTS: "--timeout=150 -o faulthandler_timeout=45"',
     "git diff --exit-code bin/bp.pyz", "actions/checkout@v4", "actions/setup-python@v5",
 ]
 REQUIRED_RELEASE = [
     '- "v*"', "contents: write", "GITHUB_REF_NAME", "SHA256SUMS", "changelog_section.py",
     "softprops/action-gh-release@v2", "git diff --exit-code bin/bp.pyz",
-    "python -m pytest -v -rfEs --durations=20 --timeout=60 --timeout-method=thread", "pytest-timeout", "timeout-minutes:",
+    "python -m pytest -v -rfEs --durations=20\n", "pytest-timeout", "timeout-minutes:",
+    'PYTEST_ADDOPTS: "--timeout=150 -o faulthandler_timeout=45"',
 ]
 
 TAG_CHECK = (

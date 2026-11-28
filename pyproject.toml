@@ -16,3 +16,4 @@ version = { attr = "bp.__version__" }
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+markers = ["timeout: per-test limit in seconds; applies when pytest-timeout is installed"]

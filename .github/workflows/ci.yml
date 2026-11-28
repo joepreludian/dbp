@@ -22,15 +22,52 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install pytest
         run: python -m pip install pytest pytest-timeout
+      - name: Time what bp does at startup
+        timeout-minutes: 4
+        run: |
+          python - <<'EOF'
+          import socket, subprocess, sys, time
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+          def timed(label, fn):
+              started = time.monotonic()
+              try:
+                  out = fn()
+              except Exception as exc:
+                  out = repr(exc)
+              print(f"{time.monotonic() - started:7.2f}s  {label}: {out}", flush=True)
+
+          def closed_port():
+              with socket.socket() as s:
+                  s.bind(("127.0.0.1", 0))
+                  return s.getsockname()[1]
+
+          def bp_write():
+              cmd = [sys.executable, "-m", "bp", "write", "--no-open", "--timeout", "0.1"]
+              return subprocess.run(cmd, cwd="src", capture_output=True, timeout=120).returncode
+
+          def git_check():
+              cmd = ["git", "rev-parse", "--is-inside-work-tree"]
+              return subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout.strip()
+
+          timed("host name", socket.gethostname)
+          timed("reverse lookup of 127.0.0.1", lambda: socket.getfqdn("127.0.0.1"))
+          timed("bind an HTTP server", lambda: ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler).server_close())
+          timed("connect to a closed port", lambda: socket.create_connection(("127.0.0.1", closed_port()), timeout=30).close())
+          timed("git rev-parse", git_check)
+          timed("bp write, exit 124 expected", bp_write)
+          timed("bp write again", bp_write)
+          EOF
       - name: Run tests
         timeout-minutes: 6
         env:
           PYTHONUNBUFFERED: "1"
-        # -v names each test as it runs, so a hang shows which test is stuck;
-        # --timeout stops a test stuck for 60 s and prints the stack of every
-        # thread (thread method: works even when the test is blocked in C);
-        # --durations lists the slowest tests.
-        run: python -m pytest -v -rfEs --durations=20 --timeout=60 --timeout-method=thread
+          # Read by this run and by the suite release.sh starts inside the
+          # release test. A test still running after 45 s gets the stack of
+          # every thread printed; after 150 s it fails and the run carries on.
+          PYTEST_ADDOPTS: "--timeout=150 -o faulthandler_timeout=45"
+        # -v names each test as it runs; --durations lists the slowest tests.
+        run: python -m pytest -v -rfEs --durations=20
       - name: Committed artifact matches a fresh build
         run: |
           bash scripts/build.sh

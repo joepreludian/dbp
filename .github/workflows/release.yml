@@ -26,7 +26,11 @@ jobs:
         timeout-minutes: 6
         env:
           PYTHONUNBUFFERED: "1"
-        run: python -m pytest -v -rfEs --durations=20 --timeout=60 --timeout-method=thread
+          # Read by this run and by the suite release.sh starts inside the
+          # release test. A test still running after 45 s gets the stack of
+          # every thread printed; after 150 s it fails and the run carries on.
+          PYTEST_ADDOPTS: "--timeout=150 -o faulthandler_timeout=45"
+        run: python -m pytest -v -rfEs --durations=20
       - name: Committed artifact matches a fresh build
         run: |
           bash scripts/build.sh

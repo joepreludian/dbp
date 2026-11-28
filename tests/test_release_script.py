@@ -88,6 +88,8 @@ def test_release_refuses_unreleased_entries(repo):
     assert r.returncode == 2 and "Unreleased" in r.stderr
 
 
+# Runs the whole suite inside release.sh, so it needs more than the per-test limit CI sets.
+@pytest.mark.timeout(300)
 def test_release_creates_commit_and_tag(repo):
     prepare_changelog(repo, "9.0.0")
     r = release(repo, "9.0.0")
