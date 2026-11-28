@@ -71,6 +71,10 @@ the process waits indefinitely), `--title TEXT` (heading in the page),
 Never re-run `bp` on your own after 1, 124 or 130. The user made that choice or
 walked away; ask.
 
+In write mode the user's text is saved in their browser as they type. After
+exit code 1, 124 or 130 it is kept and shows up under "Unsent" the next time
+BP opens, so never tell the user their text was lost.
+
 ## Remote browsers
 
 Never pass `--bind` or `--url-host` yourself. When the browser is not on the

@@ -30,20 +30,49 @@ The plugin runs `bin/bp.pyz` with your `python3`. Nothing else to install.
 ## Usage
 
 ```
-python3 bin/bp.pyz write [--output FILE] [--timeout SECONDS] [--no-open] [--title TEXT]
-python3 bin/bp.pyz show FILE [--output FILE] [--timeout SECONDS] [--no-open] [--title TEXT]
+python3 bin/bp.pyz write [--output FILE] [--timeout SECONDS] [--no-open] [--title TEXT] [--store-port PORT]
+python3 bin/bp.pyz show FILE [--output FILE] [--timeout SECONDS] [--no-open] [--title TEXT] [--store-port PORT]
 ```
 
 The URL is printed on stderr. The answer goes to stdout, and to `--output`
 when given. Exit codes: 0 answer, 1 cancelled, 2 usage error, 124 timeout,
 130 interrupted.
 
+### Unsent prompts
+
+In write mode every keystroke is saved in your browser's `localStorage`.
+Reopen BP and the text comes back. The Unsent tab lists prompts written on
+this machine and never sent, with where and when each was written; a row
+loads the prompt. Sending removes the stored prompt, cancelling keeps it, so
+it shows up under Unsent the next time.
+
+The list is per machine, and per host name in the address bar: `localhost`
+and `127.0.0.1` are separate lists, each Lima VM is its own host name, and
+nothing is shared across machines. Every bp on a machine serves its pages
+from a shared store port, so they all see one list: 27182 by default, set
+with `--store-port` or `BP_STORE_PORT`. It must differ from `--port`.
+Changing it starts a fresh list.
+
+bp never stores prompt text; it only keeps a key at
+`~/.local/state/beautiful-prompter/store.key` (under `XDG_STATE_HOME` when
+set; directory mode 0700, file 0600). Only pages holding the key can use the
+store, and bp gives it only to its own pages. If the key cannot be created,
+the page says the prompt is not being saved, and bp still works.
+
+Limits:
+
+- A prompt open in another tab is listed but locked until that tab is
+  closed, including a tab whose bp process has died.
+- The browser may clear the storage: clearing site data does, and Safari
+  does after seven days without a visit to that site.
+
 ### Remote browsers
 
 When Claude Code runs on a machine other than the one with your browser (a
 VM, a remote dev box), set `BP_BIND=0.0.0.0` and `BP_URL_HOST=<reachable host
 or IP>` in that environment. `BP_PORT` fixes the port if your network setup
-needs it. The skill never sets these itself; the printed URL is already the
+needs it. The store port must be reachable too, and every bp on one machine
+should use the same `BP_BIND`. The skill never sets these itself; the printed URL is already the
 one to open.
 
 ## Development
@@ -56,6 +85,10 @@ bash scripts/build.sh                 # rebuilds bin/bp.pyz deterministically
 
 CI runs the suite on Linux and macOS, Python 3.10 and 3.14, and fails if the
 committed `bin/bp.pyz` does not match a fresh build.
+
+The JS suites run with Node 20 or newer through pytest and are skipped
+without it. Set `BP_BROWSER=/path/to/chromium` to enable the browser smoke
+test (`tests/test_browser.py`).
 
 ## Releasing
 

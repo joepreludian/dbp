@@ -6,6 +6,19 @@ All notable changes to Beautiful Prompter are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Write mode saves the prompt in the browser on every keystroke and brings it
+  back when the same page is reopened.
+- An "Unsent" tab lists prompts that were written on this machine and never
+  sent, with where and when each was written and its size. A row loads the
+  prompt; each can be deleted after a confirm.
+- `--store-port` / `BP_STORE_PORT` (default 27182): the port every bp on a
+  machine shares so that their pages see one list.
+
+### Changed
+- Cancel keeps the text: it shows up under Unsent the next time.
+- The header context and each unsent prompt record the machine's host name.
+
 ## [0.4.0] - 2026-11-21
 
 ### Changed
