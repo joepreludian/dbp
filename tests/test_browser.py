@@ -157,11 +157,17 @@ def test_another_host_name_sees_nothing(tmp_path, session):
     assert "SEEDED" in seed(int(os.environ["BP_STORE_PORT"]), cfg["store_key"], old_drafts(), profile)
     dom = dump(url.replace("localhost", "127.0.0.1"), profile)
     assert is_hidden(dom, "tab-unsent")
+    # positive control: the same profile through localhost does list them
+    assert not is_hidden(dump(url, profile), "tab-unsent")
     cancel(proc, port, token)
 
 
 def test_a_page_without_the_key_gets_no_answer(tmp_path, session):
     proc, url, port, token = session
-    dom = seed(int(os.environ["BP_STORE_PORT"]), "WRONG" * 9, old_drafts(), tmp_path / "profile")
+    cfg = page_config(port, token)
+    store_port = int(os.environ["BP_STORE_PORT"])
+    # positive control: the right key is answered by this same store
+    assert "SEEDED" in seed(store_port, cfg["store_key"], old_drafts(), tmp_path / "control")
+    dom = seed(store_port, "WRONG" * 9, old_drafts(), tmp_path / "profile")
     assert "NOANSWER" in dom
     cancel(proc, port, token)
