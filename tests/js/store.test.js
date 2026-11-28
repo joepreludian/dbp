@@ -37,9 +37,13 @@ test("a request without the key gets no answer", async () => {
 });
 
 test("a request from another host name gets no answer", async () => {
-  const { frame } = setup();
+  const { world, frame } = setup();
   await frame.ready;
-  await assert.rejects(frame.call("open", { id: "a" }, { origin: "http://127.0.0.1:5001" }));
+  const foreign = { origin: "http://127.0.0.1:5001" };
+  await assert.rejects(frame.call("open", { id: "a" }, foreign));
+  await assert.rejects(frame.call("save", { text: "hello", origin: ORIGIN }, foreign));
+  assert.deepEqual(frame.targets, ["*"]);
+  assert.equal(world.storage.size, 0);
 });
 
 test("a request not from the parent gets no answer", async () => {
