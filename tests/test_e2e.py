@@ -1,10 +1,12 @@
 import json
 import os
 import re
+import select
 import signal
 import socket
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -26,10 +28,28 @@ def start(*args, env=None):
         cwd=SRC, env=full_env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
-    line = proc.stderr.readline().decode()
+    line = read_line(proc.stderr, timeout=15)
     m = URL_RE.fullmatch(line)
-    assert m, f"unexpected stderr line: {line!r}"
+    if not m:
+        proc.kill()
+        _, rest = proc.communicate(timeout=10)
+        pytest.fail(f"no waiting line within 15 s: {line!r}, then stderr {rest!r}")
     return proc, m.group(1), m.group(2), int(m.group(3)), m.group(4)
+
+
+def read_line(stream, timeout):
+    """One line from a pipe, or what arrived before `timeout` seconds ran out."""
+    fd, buf = stream.fileno(), b""
+    deadline = time.monotonic() + timeout
+    while not buf.endswith(b"\n"):
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            break
+        chunk = os.read(fd, 1)
+        if not chunk:
+            break
+        buf += chunk
+    return buf.decode(errors="replace")
 
 
 def post(port, path, obj):
@@ -42,7 +62,12 @@ def post(port, path, obj):
 
 
 def finish(proc):
-    out, err = proc.communicate(timeout=10)
+    try:
+        out, err = proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate(timeout=10)
+        pytest.fail(f"bp did not exit within 10 s; stderr {err!r}")
     return proc.returncode, out, err
 
 

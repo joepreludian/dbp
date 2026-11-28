@@ -27,9 +27,10 @@ jobs:
         env:
           PYTHONUNBUFFERED: "1"
         # -v names each test as it runs, so a hang shows which test is stuck;
-        # --timeout fails a stuck test after 120 s with a stack dump of every
-        # thread, and the run carries on; --durations lists the slowest tests.
-        run: python -m pytest -v -rfEs --durations=20 --timeout=120
+        # --timeout stops a test stuck for 60 s and prints the stack of every
+        # thread (thread method: works even when the test is blocked in C);
+        # --durations lists the slowest tests.
+        run: python -m pytest -v -rfEs --durations=20 --timeout=60 --timeout-method=thread
       - name: Committed artifact matches a fresh build
         run: |
           bash scripts/build.sh
