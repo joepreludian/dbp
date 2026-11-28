@@ -323,6 +323,8 @@
 
   function applyOpen(reply) {
     parking = false;
+    moving = false;
+    $("editor").readOnly = false;
     store.state = "ready";
     if (!reply.ok) {
       showError(COPY.saveRefused);
@@ -491,33 +493,49 @@
 
   // Loads a row into the editor. The store parks the current own entry first,
   // so it must have the editor's text: wait for a save round when it does not.
+  // A blank editor's save goes first too, so deleted text is not parked.
   function takeDraft(id) {
     if (store.state !== "ready" || parking || moving) return;
     var editor = $("editor");
-    if (editor.value.trim() && editor.value !== saved) {
+    if (editor.value !== saved) {
       saveDraft().then(function (reply) {
-        if (reply && reply.ok) takeDraft(id);
+        if (!reply || !reply.ok) return;
+        var text = editor.value;
+        if ((text.trim() ? text : "") === saved) take(); else takeDraft(id);
       });
       return;
     }
-    moving = true;
-    editor.readOnly = true;
-    storeCall("take", { from: id }).then(function (reply) {
-      moving = false;
-      editor.readOnly = false;
-      if (reply.ok) {
-        editor.value = reply.entry.text;
-        saved = reply.entry.text;
-        refresh();
-        setUnsent(reply.others || []);
-        showTab("write");
-      } else if (Array.isArray(reply.others)) {
-        setUnsent(reply.others);
-      }
-    }, function () {
-      moving = false;
-      editor.readOnly = false;
-    });
+    take();
+
+    function take() {
+      if (store.state !== "ready" || parking || moving) return;
+      moving = true;
+      editor.readOnly = true;
+      storeCall("take", { from: id }).then(function (reply) {
+        moving = false;
+        editor.readOnly = false;
+        if (reply.ok) {
+          editor.value = reply.entry.text;
+          saved = reply.entry.text;
+          refresh();
+          setUnsent(reply.others || []);
+          showTab("write");
+        } else if (Array.isArray(reply.others)) {
+          setUnsent(reply.others);
+        }
+      }, resync);
+    }
+
+    // The take timed out but the store may still have done it. Saves stay
+    // blocked until the editor shows what the store really holds.
+    function resync() {
+      storeCall("list").then(function (reply) {
+        if (!reply.ok) throw new Error("list refused");
+        applyChanged({ own: reply.own, others: reply.others });
+        moving = false;
+        editor.readOnly = false;
+      }).catch(showStoreDown);
+    }
   }
 
   function removeDrafts(ids) {
@@ -586,7 +604,7 @@
   }
 
   function send() {
-    if (done || busy || $("send").disabled) return;
+    if (done || busy || moving || $("send").disabled) return;
     if (!confirm(COPY.confirmSend)) return;
     busy = true;
     $("error").hidden = true;
@@ -604,7 +622,7 @@
 
   function cancel(event) {
     if (event) event.preventDefault();
-    if (done || busy) return;
+    if (done || busy || moving) return;
     if (!confirm(COPY.confirmCancel)) return;
     busy = true;
     refresh();

@@ -350,6 +350,28 @@ def test_no_save_lands_while_a_take_is_in_flight():
     # unconfirmed text is saved first, then saves and typing stop until take answers
     assert take.index("saveDraft()") < take.index("moving = true;") < take.index('storeCall("take"')
     assert take.index("editor.readOnly = true;") < take.index('storeCall("take"')
-    assert take.count("moving = false;") == 2 and take.count("editor.readOnly = false;") == 2
+    assert take.count("moving = false;") == 2 and take.count("editor.readOnly = false;") == 2  # reply, resync
     assert "Array.isArray(reply.others)" in take
     assert "Array.isArray(reply.others)" in _function(script, "removeDrafts")
+
+
+def test_a_timed_out_take_resyncs_before_saving_again():
+    take = _function(_script(render_page(WRITE)), "takeDraft")
+    assert "}, resync);" in take
+    resync = take[take.index("function resync()"):]
+    # the editor gets what the store holds before saves and typing come back
+    assert resync.index('storeCall("list")') < resync.index("applyChanged({ own: reply.own, others: reply.others });")
+    assert resync.index("applyChanged(") < resync.index("moving = false;") < resync.index("editor.readOnly = false;")
+    assert ".catch(showStoreDown);" in resync
+    assert "moving = false;" in _function(_script(render_page(WRITE)), "applyOpen")
+
+
+def test_take_saves_first_whenever_the_store_lacks_the_editor_text():
+    take = _function(_script(render_page(WRITE)), "takeDraft")
+    assert "if (editor.value !== saved) {" in take
+
+
+def test_send_and_cancel_wait_for_a_take():
+    script = _script(render_page(WRITE))
+    assert "if (done || busy || moving" in _function(script, "send")
+    assert "if (done || busy || moving) return;" in _function(script, "cancel")
