@@ -375,3 +375,36 @@ def test_send_and_cancel_wait_for_a_take():
     script = _script(render_page(WRITE))
     assert "if (done || busy || moving" in _function(script, "send")
     assert "if (done || busy || moving) return;" in _function(script, "cancel")
+
+
+def test_sending_removes_the_stored_prompt_then_releases():
+    send = _function(_script(render_page(WRITE)), "send")
+    removed = send.index('storeCall("save", { text: "", origin: cfg.context || {} })')
+    released = send.index('storeCall("release")')
+    assert removed < released < send.index('finish("sent")')
+
+
+def test_cancel_keeps_the_text_and_releases_it():
+    script = _script(render_page(WRITE))
+    cancel = _function(script, "cancel")
+    assert 'storeCall("release")' in cancel and 'storeCall("save"' not in cancel
+    html = render_page(WRITE)
+    for text in [
+        "Cancel without sending? Your text stays under Unsent.",
+        "Nothing was sent. Your text is kept under Unsent.",
+        "Cancel without sending?",
+        "Nothing was sent. You can close this tab.",
+    ]:
+        assert text in html, text
+
+
+def test_dead_process_message_points_at_unsent_when_saved():
+    html = render_page(WRITE)
+    assert ("Couldn't reach the Beautiful Prompter process. It may have exited. Your text is saved under Unsent: "
+            "close this tab and open Beautiful Prompter again to pick it up.") in html
+    assert "Copy your text before closing this tab." in html
+
+
+def test_store_calls_never_block_the_sent_screen():
+    send = _function(_script(render_page(WRITE)), "send")
+    assert "await" not in send

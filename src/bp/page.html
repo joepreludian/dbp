@@ -163,6 +163,9 @@
     sentText: "Claude has your message. You can close this tab.",
     cancelledTitle: "Cancelled. Go back to your terminal.",
     cancelledText: "Nothing was sent. You can close this tab.",
+    confirmCancelKeep: "Cancel without sending? Your text stays under Unsent.",
+    cancelledKeptText: "Nothing was sent. Your text is kept under Unsent.",
+    unreachableSaved: "Couldn't reach the Beautiful Prompter process. It may have exited. Your text is saved under Unsent: close this tab and open Beautiful Prompter again to pick it up.",
     storeDown: "This prompt is not being saved: the prompt store on port {port} did not answer. Copy your text before closing this tab. Setting BP_STORE_PORT to a free port fixes it for the next run.",
     noKey: "This prompt is not being saved: bp could not create {path}. Copy your text before closing this tab.",
     saveRefused: "Couldn't save this prompt in the browser. Delete some unsent prompts, or copy your text before closing this tab.",
@@ -574,10 +577,16 @@
     }
   }
 
+  var cancelledKept = false;
+
+  function kept() {
+    return cfg.mode === "write" && store.state === "ready" && source().value.trim() !== "";
+  }
+
   function finish(kind) {
     done = true;
     $("idle-title").textContent = kind === "sent" ? COPY.sentTitle : COPY.cancelledTitle;
-    $("idle-text").textContent = kind === "sent" ? COPY.sentText : COPY.cancelledText;
+    $("idle-text").textContent = kind === "sent" ? COPY.sentText : (cancelledKept ? COPY.cancelledKeptText : COPY.cancelledText);
     if (kind !== "sent") {
       $("idle-mark").className = "mx-auto mb-4 h-12 w-12 rounded-full flex items-center justify-center text-2xl bg-paper-border text-paper-muted dark:bg-ink-border dark:text-ink-muted";
       $("idle-mark").innerHTML = "&ndash;";
@@ -599,7 +608,7 @@
         throw new Error("Couldn't send (HTTP " + res.status + (data.error ? ": " + data.error : "") + "). Your text is still here. Try again.");
       });
     }, function () {
-      throw new Error("Couldn't reach the Beautiful Prompter process. It may have exited. Copy your text before closing this tab.");
+      throw new Error(kept() ? COPY.unreachableSaved : "Couldn't reach the Beautiful Prompter process. It may have exited. Copy your text before closing this tab.");
     });
   }
 
@@ -611,6 +620,10 @@
     $("send").textContent = "Sending...";
     refresh();
     post("/answer", { text: source().value }).then(function () {
+      if (cfg.mode === "write") {
+        storeCall("save", { text: "", origin: cfg.context || {} }).catch(function () {});
+        storeCall("release").catch(function () {});
+      }
       finish("sent");
     }, function (err) {
       busy = false;
@@ -623,10 +636,13 @@
   function cancel(event) {
     if (event) event.preventDefault();
     if (done || busy || moving) return;
-    if (!confirm(COPY.confirmCancel)) return;
+    var keep = kept();
+    if (!confirm(keep ? COPY.confirmCancelKeep : COPY.confirmCancel)) return;
     busy = true;
     refresh();
     post("/cancel", {}).then(function () {
+      if (cfg.mode === "write") storeCall("release").catch(function () {});
+      cancelledKept = keep;
       finish("cancelled");
     }, function (err) {
       busy = false;
