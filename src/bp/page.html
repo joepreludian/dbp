@@ -115,7 +115,11 @@
     sentTitle: "Sent. Go back to your terminal.",
     sentText: "Claude has your message. You can close this tab.",
     cancelledTitle: "Cancelled. Go back to your terminal.",
-    cancelledText: "Nothing was sent. You can close this tab."
+    cancelledText: "Nothing was sent. You can close this tab.",
+    storeDown: "This prompt is not being saved: the prompt store on port {port} did not answer. Copy your text before closing this tab. Setting BP_STORE_PORT to a free port fixes it for the next run.",
+    noKey: "This prompt is not being saved: bp could not create {path}. Copy your text before closing this tab.",
+    saveRefused: "Couldn't save this prompt in the browser. Delete some unsent prompts, or copy your text before closing this tab.",
+    tryAgain: "Try again"
   };
 
   var cfg = JSON.parse(document.getElementById("bp-config").textContent);
@@ -145,9 +149,181 @@
     target.replaceChildren(pre);
   }
 
-  function showError(message) {
-    $("error").textContent = message;
-    $("error").hidden = false;
+  function showError(message, action) {
+    var strip = $("error");
+    refused = false;
+    strip.textContent = message;
+    if (action) {
+      var button = document.createElement("button");
+      button.id = "error-action";
+      button.type = "button";
+      button.className = "ml-2 font-semibold underline underline-offset-2";
+      button.textContent = action.label;
+      button.addEventListener("click", action.run);
+      strip.appendChild(document.createTextNode(" "));
+      strip.appendChild(button);
+    }
+    strip.hidden = false;
+  }
+
+  // --- prompt store: a hidden iframe on the shared store port keeps unsent text ---
+
+  var READY_MS = 2500; // wait this long for the store page's `ready`
+  var CALL_MS = 3000; // wait this long for one reply
+  var store = { state: "off" }; // "off", "loading", "ready" or "down"
+  var frame = null; // the store iframe
+  var saved = ""; // the text the store last confirmed for this session
+  var unsent = []; // summaries of the other stored prompts
+  var refused = false; // the error strip shows COPY.saveRefused
+  var calls = {}; // seq -> {resolve, timer}
+  var lastSeq = 0;
+  var connects = 0; // bumps on every connectStore, so a stale attempt stops
+  var onReady = null; // set while connectStore waits for `ready`
+
+  function storeOrigin() {
+    return location.protocol + "//" + location.hostname + ":" + cfg.store_port;
+  }
+
+  function storeCall(op, args) {
+    return new Promise(function (resolve, reject) {
+      var opening = op === "open" && store.state === "loading";
+      if ((store.state !== "ready" && !opening) || !frame || !frame.contentWindow) {
+        reject(new Error("store not ready"));
+        return;
+      }
+      var seq = ++lastSeq;
+      var message = { bp: "store", key: cfg.store_key, seq: seq, op: op };
+      for (var name in args || {}) {
+        if (Object.prototype.hasOwnProperty.call(args, name) && !(name in message)) message[name] = args[name];
+      }
+      var timer = setTimeout(function () {
+        delete calls[seq];
+        reject(new Error("store did not answer"));
+      }, CALL_MS);
+      calls[seq] = { resolve: resolve, timer: timer };
+      frame.contentWindow.postMessage(message, storeOrigin());
+    });
+  }
+
+  function connectStore(attempt) {
+    var me = ++connects;
+    store.state = "loading";
+    if (frame) frame.remove();
+    frame = document.createElement("iframe");
+    frame.setAttribute("referrerpolicy", "no-referrer");
+    frame.hidden = true;
+    frame.title = "Beautiful Prompter store";
+    frame.src = storeOrigin() + "/";
+
+    function failed() {
+      if (me !== connects) return;
+      onReady = null;
+      clearTimeout(timer);
+      if (attempt === 0) {
+        // Asking the own process makes it try for the store port again.
+        var again = function () { if (me === connects) connectStore(1); };
+        fetch(location.href, { cache: "no-store" }).then(again, again);
+        return;
+      }
+      store.state = "down";
+      showError(COPY.storeDown.replace("{port}", String(cfg.store_port)), {
+        label: COPY.tryAgain,
+        run: function () { $("error").hidden = true; connectStore(0); }
+      });
+    }
+
+    var timer = setTimeout(failed, READY_MS);
+    onReady = function (msg) {
+      onReady = null;
+      clearTimeout(timer);
+      if (msg.v !== 1) { failed(); return; }
+      storeCall("open", { id: cfg.draft_id }).then(function (reply) {
+        if (me === connects) applyOpen(reply);
+      }, failed);
+    };
+    document.body.appendChild(frame);
+  }
+
+  function saveDraft() {
+    if (store.state !== "ready") return Promise.resolve();
+    var text = $("editor").value;
+    return storeCall("save", { text: $("editor").value, origin: cfg.context || {} }).then(function (reply) {
+      if (reply.ok) {
+        saved = text.trim() ? text : "";
+        if (refused) { refused = false; $("error").hidden = true; }
+      } else {
+        showError(COPY.saveRefused);
+        refused = true;
+      }
+      return reply;
+    }, function () {
+      return { ok: false, error: "timeout" };
+    });
+  }
+
+  function applyOpen(reply) {
+    store.state = "ready";
+    if (!reply.ok) {
+      showError(COPY.saveRefused);
+      refused = true;
+      return;
+    }
+    var text = $("editor").value;
+    var own = reply.own;
+    if (own && !text.trim()) {
+      $("editor").value = own.text;
+      saved = own.text;
+      refresh();
+    } else if (own && text === own.text) {
+      saved = own.text;
+    } else if (own) {
+      // Keep the stored copy as its own unsent prompt before the editor's text takes the slot.
+      storeCall("park").then(function (parked) {
+        if (!parked.ok) { showError(COPY.saveRefused); refused = true; return; }
+        if (parked.others) setUnsent(parked.others);
+        saveDraft();
+      }, function () {});
+    } else if (text.trim()) {
+      saveDraft();
+    }
+    setUnsent(reply.others || []);
+  }
+
+  function applyChanged(msg) {
+    if ("own" in msg && $("editor").value === saved) {
+      var text = msg.own ? msg.own.text : "";
+      var editor = $("editor");
+      editor.value = text;
+      saved = text;
+      editor.selectionStart = editor.selectionEnd = text.length;
+      refresh();
+      if (!$("preview").hidden) renderMarkdown($("preview"), text);
+    }
+    if (msg.others) setUnsent(msg.others);
+  }
+
+  function setUnsent(list) {
+    unsent = list;
+    renderUnsent();
+  }
+
+  function renderUnsent() {}
+
+  function onStoreMessage(e) {
+    if (!frame || e.source !== frame.contentWindow || e.origin !== storeOrigin()) return;
+    var msg = e.data;
+    if (!msg || typeof msg !== "object" || msg.bp !== "store") return;
+    if (msg.type === "ready") {
+      if (onReady) onReady(msg);
+    } else if (msg.type === "reply") {
+      var call = calls[msg.seq];
+      if (!call) return;
+      delete calls[msg.seq];
+      clearTimeout(call.timer);
+      call.resolve(msg);
+    } else if (msg.type === "changed" && store.state === "ready") {
+      applyChanged(msg);
+    }
   }
 
   function finish(kind) {
@@ -276,9 +452,20 @@
     if (cfg.mode === "write") {
       $("pill").textContent = "Writing a prompt for Claude";
       $("write").hidden = false;
-      $("editor").addEventListener("input", refresh);
+      $("editor").addEventListener("input", function () { refresh(); saveDraft(); });
       $("tab-write").addEventListener("click", function () { showTab("write"); });
       $("tab-preview").addEventListener("click", function () { showTab("preview"); });
+      if (!cfg.store_key) {
+        showError(COPY.noKey.replace("{path}", cfg.store_key_path));
+      } else {
+        window.addEventListener("message", onStoreMessage);
+        // The store page lets go of the draft on pagehide, also when this page
+        // goes into the back/forward cache: take it again on the way back.
+        window.addEventListener("pageshow", function (e) {
+          if (e.persisted && store.state === "ready") storeCall("open", { id: cfg.draft_id }).then(applyOpen, function () {});
+        });
+        connectStore(0);
+      }
     } else {
       $("pill").textContent = cfg.file_name;
       $("show").hidden = false;

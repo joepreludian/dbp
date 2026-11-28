@@ -180,3 +180,85 @@ def test_version_hides_on_narrow_screens():
     footer = html[html.index("<footer"):html.index("</footer>")]
     version = footer[footer.index('id="version"'):footer.index(">", footer.index('id="version"'))]
     assert "hidden sm:inline" in version
+
+
+def _script(html: str) -> str:
+    return html[html.rindex("<script>"):]
+
+
+def _function(script: str, name: str) -> str:
+    """The source of one top-level function of the main script."""
+    start = script.index(f"\n  function {name}(")
+    ends = [i for i in (script.find("\n  function ", start + 1), script.find("\n  (function ", start + 1)) if i != -1]
+    return script[start:min(ends)] if ends else script[start:]
+
+
+def test_store_frame_is_hidden_and_sends_no_referrer():
+    script = _script(render_page(WRITE))
+    connect = _function(script, "connectStore")
+    assert 'frame.setAttribute("referrerpolicy", "no-referrer")' in connect
+    assert connect.index("referrerpolicy") < connect.index("frame.src = storeOrigin()")
+    assert "frame.hidden = true" in connect
+
+
+def test_page_never_posts_to_any_origin():
+    script = _script(render_page(WRITE))
+    assert '"*"' not in script and "'*'" not in script
+    assert "postMessage(message, storeOrigin())" in _function(script, "storeCall")
+
+
+def test_store_messages_are_checked_for_source_and_origin():
+    script = _script(render_page(WRITE))
+    assert "e.source !== frame.contentWindow || e.origin !== storeOrigin()" in script
+
+
+def test_the_token_never_goes_to_the_store():
+    script = _script(render_page(WRITE))
+    for name in ("storeCall", "connectStore", "saveDraft", "applyOpen", "applyChanged"):
+        assert "cfg.token" not in _function(script, name), name
+    assert "key: cfg.store_key" in _function(script, "storeCall")
+
+
+def test_every_keystroke_saves():
+    script = _script(render_page(WRITE))
+    assert '$("editor").addEventListener("input", function () { refresh(); saveDraft(); });' in script
+    save = _function(script, "saveDraft")
+    assert 'storeCall("save", { text: $("editor").value, origin: cfg.context || {} })' in save
+    assert "setTimeout" not in save
+
+
+def test_store_starts_only_in_write_mode():
+    script = _script(render_page(WRITE))
+    assert script.count("connectStore(0)") == 2  # the write branch of init, and Try again
+    start = script.rindex('if (cfg.mode === "write") {')  # init is the last block of the script
+    end = script.index('$("pill").textContent = cfg.file_name', start)  # the show branch
+    assert "connectStore(0)" in script[start:end]
+
+
+def test_text_from_the_store_never_replaces_unconfirmed_typing():
+    changed = _function(_script(render_page(WRITE)), "applyChanged")
+    assert '"own" in msg && $("editor").value === saved' in changed
+
+
+def test_retry_asks_the_own_process_without_touching_the_editor():
+    connect = _function(_script(render_page(WRITE)), "connectStore")
+    assert 'fetch(location.href, { cache: "no-store" })' in connect
+    assert "location.reload" not in render_page(WRITE)
+
+
+def test_not_saved_copy():
+    html = render_page(WRITE)
+    for text in [
+        "This prompt is not being saved: the prompt store on port {port} did not answer. Copy your text before closing this tab. Setting BP_STORE_PORT to a free port fixes it for the next run.",
+        "This prompt is not being saved: bp could not create {path}. Copy your text before closing this tab.",
+        "Couldn't save this prompt in the browser. Delete some unsent prompts, or copy your text before closing this tab.",
+        "Try again",
+    ]:
+        assert text in html, text
+    assert "reload" not in html.lower()
+
+
+def test_leave_guard_is_unchanged():
+    script = _script(render_page(WRITE))
+    assert 'window.addEventListener("beforeunload", function (e) {' in script
+    assert 'if (!done && source().value.trim()) { e.preventDefault(); e.returnValue = ""; }' in script
