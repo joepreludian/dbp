@@ -6,6 +6,11 @@ All notable changes to Beautiful Prompter are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- bp no longer sits for many seconds before printing its URL on machines that
+  are slow to look up the name of the listening address, such as GitHub's
+  macOS runners.
+
 ## [0.5.1] - 2026-11-28
 
 ### Added

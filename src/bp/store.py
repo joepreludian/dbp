@@ -8,10 +8,11 @@ import socket
 import threading
 from collections.abc import Mapping
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from bp.httpd import NoLookupHTTPServer
 from bp.page import render_store
 
 _KEY_RE = re.compile(r"[A-Za-z0-9_-]{32,}")
@@ -96,7 +97,7 @@ class _StoreHandler(BaseHTTPRequestHandler):
         self.wfile.flush()
 
 
-class _StoreServer(ThreadingHTTPServer):
+class _StoreServer(NoLookupHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 

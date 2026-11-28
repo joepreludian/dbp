@@ -121,6 +121,17 @@ def test_listener_serves_the_store_page(free_port):
     assert s.holding is False and refused(port)
 
 
+def test_listener_binds_without_a_name_lookup(free_port, monkeypatch):
+    def lookup(*args):
+        raise AssertionError(f"name lookup while binding: {args!r}")
+    monkeypatch.setattr(socket, "getfqdn", lookup)
+    s = StoreListener("127.0.0.1", free_port(), K)
+    try:
+        assert s.ensure() is True and s.holding is True
+    finally:
+        s.close()
+
+
 def test_second_listener_stays_out_then_takes_over(free_port):
     port = free_port()
     a, b = StoreListener("127.0.0.1", port, K), StoreListener("127.0.0.1", port, K)

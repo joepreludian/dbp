@@ -6,10 +6,11 @@ import json
 import threading
 from dataclasses import dataclass
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
+from bp.httpd import NoLookupHTTPServer
 from bp.page import render_page
 from bp.store import StoreListener
 
@@ -106,7 +107,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.server.done.set()
 
 
-class _Server(ThreadingHTTPServer):
+class _Server(NoLookupHTTPServer):
     daemon_threads = True
     allow_reuse_address = True  # a fixed BP_PORT must work again right after a run exits
 

@@ -1,4 +1,5 @@
 import json
+import socket
 import urllib.error
 import urllib.request
 
@@ -132,6 +133,15 @@ def test_fixed_port_can_be_reused_immediately():
     second = PrompterServer(dict(CFG), "127.0.0.1", port)
     assert second.port == port
     second.close()
+
+
+def test_binding_does_no_name_lookup(monkeypatch):
+    def lookup(*args):
+        raise AssertionError(f"name lookup while binding: {args!r}")
+    monkeypatch.setattr(socket, "getfqdn", lookup)
+    server = PrompterServer(dict(CFG), "127.0.0.1", 0)
+    server.close()
+    assert server.port > 0
 
 
 def test_start_makes_the_server_the_store_holder(free_port):
