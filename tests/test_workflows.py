@@ -11,11 +11,11 @@ RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 REQUIRED_CI = [
     "ubuntu-latest", "macos-latest", '"3.10"', '"3.14"', "python -m pytest -v -rfEs --durations=20\n", "pytest-timeout", "timeout-minutes:",
     'PYTEST_ADDOPTS: "--timeout=150 -o faulthandler_timeout=45"',
-    "git diff --exit-code bin/bp.pyz", "actions/checkout@v4", "actions/setup-python@v5",
+    "git diff --exit-code bin/bp.pyz", "actions/checkout@v7", "actions/setup-python@v7", "actions/setup-node@v7",
 ]
 REQUIRED_RELEASE = [
     '- "v*"', "contents: write", "GITHUB_REF_NAME", "SHA256SUMS", "changelog_section.py",
-    "softprops/action-gh-release@v2", "git diff --exit-code bin/bp.pyz",
+    "softprops/action-gh-release@v3", "actions/setup-node@v7", "git diff --exit-code bin/bp.pyz",
     "python -m pytest -v -rfEs --durations=20\n", "pytest-timeout", "timeout-minutes:",
     'PYTEST_ADDOPTS: "--timeout=150 -o faulthandler_timeout=45"',
 ]
