@@ -10,7 +10,8 @@ SHOW = {
     "context": CONTEXT,
 }
 IDS = ["editor", "preview", "answer", "send", "cancel", "theme-toggle", "count", "error", "idle", "document",
-       "context", "tab-write", "tab-preview", "version", "idle-version"]
+       "context", "tab-write", "tab-preview", "version", "idle-version",
+       "tab-unsent", "unsent", "unsent-count", "unsent-clear", "unsent-list"]
 
 
 def test_embed_json_escapes_script_close():
@@ -266,7 +267,7 @@ def test_leave_guard_is_unchanged():
 
 def test_nothing_is_saved_over_the_stored_copy_until_it_is_parked():
     script = _script(render_page(WRITE))
-    assert 'if (store.state !== "ready" || parking) return Promise.resolve();' in _function(script, "saveDraft")
+    assert 'if (store.state !== "ready" || parking || moving) return Promise.resolve();' in _function(script, "saveDraft")
     park = _function(script, "parkThenSave")
     # the guard goes up before park is sent and comes down only in its success callback, before the save
     assert park.index("parking = true;") < park.index('storeCall("park")') < park.index("parking = false;") < park.index("saveDraft();")
@@ -290,3 +291,65 @@ def test_reopening_from_the_back_forward_cache_holds_nothing_until_open_answers(
     block = script[start:script.index("connectStore(0)", start)]
     assert block.index('store.state = "loading";') < block.index('storeCall("open", { id: cfg.draft_id })')
     assert ".then(applyOpen, showStoreDown)" in block
+
+
+def test_unsent_tab_is_third_and_hidden_until_needed():
+    html = render_page(WRITE)
+    section = html[html.index('id="write"'):html.index('id="show"')]
+    assert section.index('id="tab-write"') < section.index('id="tab-preview"') < section.index('id="tab-unsent"')
+    tab = section[section.index('id="tab-unsent"'):section.index("</button>", section.index('id="tab-unsent"'))]
+    assert 'role="tab"' in tab and "hidden" in tab and 'id="unsent-count"' in tab
+    assert 'id="unsent" hidden' in section
+
+
+def test_unsent_copy():
+    html = render_page(WRITE)
+    for text in [
+        "Prompts written on this machine and never sent.",
+        "Delete all",
+        "Open in another tab",
+        "Delete this unsent prompt? It can't be recovered.",
+        "Delete all {n} unsent prompts? They can't be recovered.",
+        "Delete this unsent prompt",
+    ]:
+        assert text in html, text
+
+
+def test_unsent_rows_are_built_as_text_never_as_html():
+    html = render_page(WRITE)
+    assert html.count("innerHTML") == 2  # the markdown renderer and the idle mark, as before
+    render = _function(_script(html), "renderUnsent")
+    assert "textContent" in render and "createElement" in render
+
+
+def test_unsent_list_is_refreshed_when_looked_at():
+    script = _script(render_page(WRITE))
+    assert 'if (name === "unsent") refreshUnsent();' in _function(script, "showTab")
+    assert 'window.addEventListener("focus", refreshUnsent);' in script
+    assert 'storeCall("list")' in _function(script, "refreshUnsent")
+
+
+def test_opening_on_unsent_needs_something_loadable():
+    opened = _function(_script(render_page(WRITE)), "applyOpen")
+    assert "!o.held" in opened and 'showTab("unsent")' in opened
+
+
+def test_pure_helpers_live_in_their_own_block():
+    html = render_page(WRITE)
+    start = html.index('<script id="bp-lib">')
+    lib = html[start:html.index("</script>", start)]
+    assert start < html.rindex("<script>")
+    for name in ("sizeLabel", "whenLabel", "originLabel", "originTitle"):
+        assert f"function {name}(" in lib
+    assert "document" not in lib and "cfg" not in lib
+
+
+def test_no_save_lands_while_a_take_is_in_flight():
+    script = _script(render_page(WRITE))
+    take = _function(script, "takeDraft")
+    # unconfirmed text is saved first, then saves and typing stop until take answers
+    assert take.index("saveDraft()") < take.index("moving = true;") < take.index('storeCall("take"')
+    assert take.index("editor.readOnly = true;") < take.index('storeCall("take"')
+    assert take.count("moving = false;") == 2 and take.count("editor.readOnly = false;") == 2
+    assert "Array.isArray(reply.others)" in take
+    assert "Array.isArray(reply.others)" in _function(script, "removeDrafts")

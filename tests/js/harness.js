@@ -7,6 +7,7 @@ const vm = require("node:vm");
 const nodeCrypto = require("node:crypto");
 
 const STORE_HTML = path.join(__dirname, "..", "..", "src", "bp", "store.html");
+const PAGE_HTML = path.join(__dirname, "..", "..", "src", "bp", "page.html");
 const CALL_TIMEOUT_MS = 300;
 const SETTLE_MS = 100;
 const TIME_SCALE = 10;
@@ -250,4 +251,19 @@ function createWorld(options = {}) {
   return world;
 }
 
-module.exports = { createWorld, storeScript };
+// The pure helpers of src/bp/page.html, from its <script id="bp-lib"> block.
+function loadPageLib() {
+  const html = fs.readFileSync(PAGE_HTML, "utf8");
+  const match = html.match(/<script id="bp-lib">([\s\S]*?)<\/script>/);
+  if (!match) throw new Error('page.html has no <script id="bp-lib">');
+  const context = vm.createContext({});
+  vm.runInContext(match[1], context, { filename: "page.html#bp-lib" });
+  const lib = {};
+  for (const name of ["sizeLabel", "whenLabel", "originLabel", "originTitle"]) {
+    if (typeof context[name] !== "function") throw new Error(`bp-lib has no function ${name}`);
+    lib[name] = context[name];
+  }
+  return lib;
+}
+
+module.exports = { createWorld, storeScript, loadPageLib };

@@ -67,10 +67,20 @@
                   class="pb-2 -mb-px border-b-2 border-paper-ink font-semibold dark:border-ink-text">Write</button>
           <button id="tab-preview" type="button" role="tab" aria-selected="false"
                   class="pb-2 -mb-px border-b-2 border-transparent text-paper-muted hover:text-paper-ink dark:text-ink-muted dark:hover:text-ink-text">Preview</button>
+          <button id="tab-unsent" type="button" role="tab" aria-selected="false" hidden
+                  class="pb-2 -mb-px border-b-2 border-transparent text-paper-muted hover:text-paper-ink dark:text-ink-muted dark:hover:text-ink-text">Unsent<span id="unsent-count"
+                  class="ml-1.5 inline-block min-w-[1.25rem] rounded-full px-1.5 text-center text-[11px] font-semibold bg-paper-border text-paper-muted dark:bg-ink-border dark:text-ink-muted"></span></button>
         </div>
         <textarea id="editor" spellcheck="true" placeholder="Write your prompt in markdown."
                   class="flex-1 w-full p-5 font-mono text-[13.5px] leading-relaxed bg-transparent focus:outline-none placeholder:text-paper-muted/70 dark:placeholder:text-ink-muted/70"></textarea>
         <div id="preview" hidden class="flex-1 min-h-0 overflow-y-auto p-5 prose prose-sm md:prose-base max-w-none dark:prose-invert"></div>
+        <div id="unsent" hidden class="flex-1 min-h-0 overflow-y-auto px-5 py-4">
+          <div class="mb-3 flex items-baseline gap-3 text-xs text-paper-muted dark:text-ink-muted">
+            <span id="unsent-intro"></span>
+            <button id="unsent-clear" type="button" class="ml-auto flex-none underline underline-offset-2 hover:text-paper-ink dark:hover:text-ink-text"></button>
+          </div>
+          <ul id="unsent-list" class="space-y-2"></ul>
+        </div>
       </div>
     </section>
 
@@ -108,6 +118,43 @@
   </div>
 </div>
 
+<script id="bp-lib">
+  // Pure helpers for the Unsent rows. tests/js/page_lib.test.js runs this block on its own.
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  function sizeLabel(n) {
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",") + " chars";
+  }
+
+  function twoDigits(n) {
+    return (n < 10 ? "0" : "") + n;
+  }
+
+  // Local time. Today and Yesterday are calendar days, not 24-hour spans.
+  function whenLabel(ms, nowMs) {
+    var d = new Date(ms);
+    var now = new Date(nowMs);
+    var time = twoDigits(d.getHours()) + ":" + twoDigits(d.getMinutes());
+    var day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    var today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    var yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+    if (day === today) return "Today " + time;
+    if (day === yesterday) return "Yesterday " + time;
+    var date = MONTHS[d.getMonth()] + " " + d.getDate();
+    if (d.getFullYear() !== now.getFullYear()) date += " " + d.getFullYear();
+    return date + ", " + time;
+  }
+
+  function originLabel(origin) {
+    if (!origin) return "";
+    return [origin.host, origin.folder, origin.branch].filter(Boolean).join(" \u00b7 ");
+  }
+
+  function originTitle(origin) {
+    if (!origin) return "";
+    return [origin.path, origin.repo].filter(Boolean).join(" \u00b7 ");
+  }
+</script>
 <script>
   var COPY = {
     confirmSend: "Send this to Claude? You won't be able to edit it afterwards.",
@@ -119,7 +166,13 @@
     storeDown: "This prompt is not being saved: the prompt store on port {port} did not answer. Copy your text before closing this tab. Setting BP_STORE_PORT to a free port fixes it for the next run.",
     noKey: "This prompt is not being saved: bp could not create {path}. Copy your text before closing this tab.",
     saveRefused: "Couldn't save this prompt in the browser. Delete some unsent prompts, or copy your text before closing this tab.",
-    tryAgain: "Try again"
+    tryAgain: "Try again",
+    unsentIntro: "Prompts written on this machine and never sent.",
+    deleteAll: "Delete all",
+    heldElsewhere: "Open in another tab",
+    confirmDelete: "Delete this unsent prompt? It can't be recovered.",
+    confirmDeleteAll: "Delete all {n} unsent prompts? They can't be recovered.",
+    deleteLabel: "Delete this unsent prompt"
   };
 
   var cfg = JSON.parse(document.getElementById("bp-config").textContent);
@@ -176,6 +229,8 @@
   var unsent = []; // summaries of the other stored prompts
   var refused = false; // the error strip shows COPY.saveRefused
   var parking = false; // the stored copy is not parked yet: saving would overwrite it
+  var moving = false; // a take is in flight: a late save would overwrite the text it moves in
+  var chose = false; // the opening tab was decided; tabs never switch on their own later
   var calls = {}; // seq -> {resolve, timer}
   var lastSeq = 0;
   var connects = 0; // bumps on every connectStore, so a stale attempt stops
@@ -250,7 +305,7 @@
   }
 
   function saveDraft() {
-    if (store.state !== "ready" || parking) return Promise.resolve();
+    if (store.state !== "ready" || parking || moving) return Promise.resolve();
     var text = $("editor").value;
     return storeCall("save", { text: $("editor").value, origin: cfg.context || {} }).then(function (reply) {
       if (reply.ok) {
@@ -288,6 +343,9 @@
       saveDraft();
     }
     setUnsent(reply.others || []);
+    if (chose) return;
+    chose = true;
+    if (!own && !$("editor").value.trim() && unsent.some(function (o) { return !o.held; })) showTab("unsent");
   }
 
   // Keeps the stored copy as its own unsent prompt before the editor's text
@@ -328,7 +386,158 @@
     renderUnsent();
   }
 
-  function renderUnsent() {}
+  var BIN = ["M4 7h16", "M10 11v6", "M14 11v6", "M6 7l1 13h10l1-13", "M9 7V4h6v3"];
+  var HOST = ["M8 20h8", "M12 16v4"];
+
+  function icon(paths, size, rect) {
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", size);
+    svg.setAttribute("height", size);
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", "flex-none");
+    if (rect) {
+      var box = document.createElementNS(ns, "rect");
+      box.setAttribute("x", "3"); box.setAttribute("y", "4");
+      box.setAttribute("width", "18"); box.setAttribute("height", "12"); box.setAttribute("rx", "2");
+      svg.appendChild(box);
+    }
+    paths.forEach(function (d) {
+      var path = document.createElementNS(ns, "path");
+      path.setAttribute("d", d);
+      svg.appendChild(path);
+    });
+    return svg;
+  }
+
+  // Rows are built from text nodes only: titles and origins come from stored prompts.
+  function renderUnsent() {
+    function el(tag, className, text) {
+      var node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text) node.textContent = text;
+      return node;
+    }
+
+    var count = unsent.length;
+    $("unsent-count").textContent = String(count);
+    $("tab-unsent").hidden = !count;
+    if (!count && !$("unsent").hidden) showTab("write");
+    $("unsent-clear").hidden = !unsent.some(function (o) { return !o.held; });
+
+    var focused = document.activeElement;
+    var refocus = focused && focused.dataset && focused.dataset.row ? focused.dataset.row : null;
+    var now = Date.now();
+    var rows = unsent.map(function (o) {
+      var li = el("li", "flex items-center gap-2 rounded-lg border pl-3 pr-2 py-2 bg-paper-bg border-paper-border dark:bg-ink-bg dark:border-ink-border"
+        + (o.held ? " opacity-60" : " hover:border-paper-muted dark:hover:border-ink-muted"));
+
+      var row = el("button", "min-w-0 flex-1 text-left rounded-md disabled:cursor-not-allowed");
+      row.type = "button";
+      row.disabled = !!o.held;
+      row.dataset.row = "take:" + o.id;
+      row.appendChild(el("div", "truncate text-sm font-semibold", o.title || ""));
+      var meta = el("div", "mt-0.5 flex items-center gap-2 text-xs text-paper-muted dark:text-ink-muted");
+      var label = originLabel(o.origin);
+      var where = el("span", "min-w-0 flex items-center gap-1 text-paper-ink dark:text-ink-text");
+      if (label) {
+        where.appendChild(icon(HOST, "11", true));
+        where.appendChild(el("span", "truncate", label));
+        var tip = originTitle(o.origin);
+        if (tip) where.title = tip;
+      }
+      meta.appendChild(where);
+      var when = el("span", "ml-auto flex-none", whenLabel(o.updated, now) + " \u00b7 " + sizeLabel(o.size));
+      when.title = new Date(o.updated).toLocaleString();
+      meta.appendChild(when);
+      row.appendChild(meta);
+      row.addEventListener("click", function () { takeDraft(o.id); });
+      li.appendChild(row);
+
+      if (o.held) {
+        li.appendChild(el("span", "flex-none text-xs text-paper-muted dark:text-ink-muted", COPY.heldElsewhere));
+      } else {
+        var bin = el("button", "flex-none rounded-md p-1.5 text-paper-muted hover:bg-paper-border/70 hover:text-paper-ink dark:text-ink-muted dark:hover:bg-ink-border dark:hover:text-ink-text");
+        bin.type = "button";
+        bin.setAttribute("aria-label", COPY.deleteLabel);
+        bin.title = COPY.deleteLabel;
+        bin.dataset.row = "bin:" + o.id;
+        bin.appendChild(icon(BIN, "14"));
+        bin.addEventListener("click", function () { deleteDraft(o.id); });
+        li.appendChild(bin);
+      }
+      return li;
+    });
+    $("unsent-list").replaceChildren.apply($("unsent-list"), rows);
+    if (refocus) {
+      $("unsent-list").querySelectorAll("button").forEach(function (button) {
+        if (button.dataset.row === refocus && !button.disabled) button.focus();
+      });
+    }
+  }
+
+  // Asked fresh whenever the list is looked at: on the Unsent tab and on focus.
+  function refreshUnsent() {
+    if (store.state !== "ready" || parking || moving) return;
+    storeCall("list").then(function (reply) {
+      if (reply.ok && !parking && !moving) applyChanged({ own: reply.own, others: reply.others });
+    }, function () {});
+  }
+
+  // Loads a row into the editor. The store parks the current own entry first,
+  // so it must have the editor's text: wait for a save round when it does not.
+  function takeDraft(id) {
+    if (store.state !== "ready" || parking || moving) return;
+    var editor = $("editor");
+    if (editor.value.trim() && editor.value !== saved) {
+      saveDraft().then(function (reply) {
+        if (reply && reply.ok) takeDraft(id);
+      });
+      return;
+    }
+    moving = true;
+    editor.readOnly = true;
+    storeCall("take", { from: id }).then(function (reply) {
+      moving = false;
+      editor.readOnly = false;
+      if (reply.ok) {
+        editor.value = reply.entry.text;
+        saved = reply.entry.text;
+        refresh();
+        setUnsent(reply.others || []);
+        showTab("write");
+      } else if (Array.isArray(reply.others)) {
+        setUnsent(reply.others);
+      }
+    }, function () {
+      moving = false;
+      editor.readOnly = false;
+    });
+  }
+
+  function removeDrafts(ids) {
+    storeCall("remove", { ids: ids }).then(function (reply) {
+      if (Array.isArray(reply.others)) setUnsent(reply.others);
+    }, function () {});
+  }
+
+  function deleteDraft(id) {
+    if (store.state !== "ready" || !confirm(COPY.confirmDelete)) return;
+    removeDrafts([id]);
+  }
+
+  function deleteAllDrafts() {
+    var ids = unsent.filter(function (o) { return !o.held; }).map(function (o) { return o.id; });
+    if (!ids.length || store.state !== "ready") return;
+    var question = ids.length === 1 ? COPY.confirmDelete : COPY.confirmDeleteAll.replace("{n}", String(ids.length));
+    if (!confirm(question)) return;
+    removeDrafts(ids);
+  }
 
   function onStoreMessage(e) {
     if (!frame || e.source !== frame.contentWindow || e.origin !== storeOrigin()) return;
@@ -411,16 +620,21 @@
   var TAB_ON = "pb-2 -mb-px border-b-2 border-paper-ink font-semibold dark:border-ink-text";
   var TAB_OFF = "pb-2 -mb-px border-b-2 border-transparent text-paper-muted hover:text-paper-ink dark:text-ink-muted dark:hover:text-ink-text";
 
+  var COUNT_ON = "ml-1.5 inline-block min-w-[1.25rem] rounded-full px-1.5 text-center text-[11px] font-semibold bg-paper-ink text-paper-surface dark:bg-ink-text dark:text-ink-bg";
+  var COUNT_OFF = "ml-1.5 inline-block min-w-[1.25rem] rounded-full px-1.5 text-center text-[11px] font-semibold bg-paper-border text-paper-muted dark:bg-ink-border dark:text-ink-muted";
+  var PANELS = { write: "editor", preview: "preview", unsent: "unsent" };
+
   function showTab(name) {
-    var preview = name === "preview";
-    if (preview) renderMarkdown($("preview"), $("editor").value);
-    $("preview").hidden = !preview;
-    $("editor").hidden = preview;
-    $("tab-preview").className = preview ? TAB_ON : TAB_OFF;
-    $("tab-write").className = preview ? TAB_OFF : TAB_ON;
-    $("tab-preview").setAttribute("aria-selected", String(preview));
-    $("tab-write").setAttribute("aria-selected", String(!preview));
-    if (!preview) $("editor").focus();
+    if (name === "preview") renderMarkdown($("preview"), $("editor").value);
+    for (var tab in PANELS) {
+      var on = tab === name;
+      $(PANELS[tab]).hidden = !on;
+      $("tab-" + tab).className = on ? TAB_ON : TAB_OFF;
+      $("tab-" + tab).setAttribute("aria-selected", String(on));
+    }
+    $("unsent-count").className = name === "unsent" ? COUNT_ON : COUNT_OFF;
+    if (name === "write") $("editor").focus();
+    if (name === "unsent") refreshUnsent();
   }
 
   function renderContext() {
@@ -476,10 +690,15 @@
       $("editor").addEventListener("input", function () { refresh(); saveDraft(); });
       $("tab-write").addEventListener("click", function () { showTab("write"); });
       $("tab-preview").addEventListener("click", function () { showTab("preview"); });
+      $("tab-unsent").addEventListener("click", function () { showTab("unsent"); });
+      $("unsent-intro").textContent = COPY.unsentIntro;
+      $("unsent-clear").textContent = COPY.deleteAll;
+      $("unsent-clear").addEventListener("click", deleteAllDrafts);
       if (!cfg.store_key) {
         showError(COPY.noKey.replace("{path}", cfg.store_key_path));
       } else {
         window.addEventListener("message", onStoreMessage);
+        window.addEventListener("focus", refreshUnsent);
         // The store page lets go of the draft on pagehide, also when this page
         // goes into the back/forward cache: take it again on the way back.
         window.addEventListener("pageshow", function (e) {
