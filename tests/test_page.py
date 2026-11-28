@@ -262,3 +262,31 @@ def test_leave_guard_is_unchanged():
     script = _script(render_page(WRITE))
     assert 'window.addEventListener("beforeunload", function (e) {' in script
     assert 'if (!done && source().value.trim()) { e.preventDefault(); e.returnValue = ""; }' in script
+
+
+def test_nothing_is_saved_over_the_stored_copy_until_it_is_parked():
+    script = _script(render_page(WRITE))
+    assert 'if (store.state !== "ready" || parking) return Promise.resolve();' in _function(script, "saveDraft")
+    park = _function(script, "parkThenSave")
+    # the guard goes up before park is sent and comes down only in its success callback, before the save
+    assert park.index("parking = true;") < park.index('storeCall("park")') < park.index("parking = false;") < park.index("saveDraft();")
+    assert "if (!reply.ok) { parkFailed(); return; }" in park
+    assert park.index("parkFailed(); return;") < park.index("parking = false;")
+    assert "}, parkFailed);" in park
+    assert "parkThenSave();" in _function(script, "applyOpen")
+
+
+def test_a_failed_park_keeps_saving_blocked_and_offers_try_again():
+    failed = _function(_script(render_page(WRITE)), "parkFailed")
+    assert "showError(COPY.saveRefused, {" in failed
+    assert "label: COPY.tryAgain" in failed
+    assert "parkThenSave();" in failed
+    assert "parking" not in failed  # the guard stays up
+
+
+def test_reopening_from_the_back_forward_cache_holds_nothing_until_open_answers():
+    script = _script(render_page(WRITE))
+    start = script.index('window.addEventListener("pageshow"')
+    block = script[start:script.index("connectStore(0)", start)]
+    assert block.index('store.state = "loading";') < block.index('storeCall("open", { id: cfg.draft_id })')
+    assert ".then(applyOpen, showStoreDown)" in block

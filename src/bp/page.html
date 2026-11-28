@@ -175,6 +175,7 @@
   var saved = ""; // the text the store last confirmed for this session
   var unsent = []; // summaries of the other stored prompts
   var refused = false; // the error strip shows COPY.saveRefused
+  var parking = false; // the stored copy is not parked yet: saving would overwrite it
   var calls = {}; // seq -> {resolve, timer}
   var lastSeq = 0;
   var connects = 0; // bumps on every connectStore, so a stale attempt stops
@@ -225,11 +226,7 @@
         fetch(location.href, { cache: "no-store" }).then(again, again);
         return;
       }
-      store.state = "down";
-      showError(COPY.storeDown.replace("{port}", String(cfg.store_port)), {
-        label: COPY.tryAgain,
-        run: function () { $("error").hidden = true; connectStore(0); }
-      });
+      showStoreDown();
     }
 
     var timer = setTimeout(failed, READY_MS);
@@ -244,8 +241,16 @@
     document.body.appendChild(frame);
   }
 
+  function showStoreDown() {
+    store.state = "down";
+    showError(COPY.storeDown.replace("{port}", String(cfg.store_port)), {
+      label: COPY.tryAgain,
+      run: function () { $("error").hidden = true; connectStore(0); }
+    });
+  }
+
   function saveDraft() {
-    if (store.state !== "ready") return Promise.resolve();
+    if (store.state !== "ready" || parking) return Promise.resolve();
     var text = $("editor").value;
     return storeCall("save", { text: $("editor").value, origin: cfg.context || {} }).then(function (reply) {
       if (reply.ok) {
@@ -262,6 +267,7 @@
   }
 
   function applyOpen(reply) {
+    parking = false;
     store.state = "ready";
     if (!reply.ok) {
       showError(COPY.saveRefused);
@@ -277,16 +283,31 @@
     } else if (own && text === own.text) {
       saved = own.text;
     } else if (own) {
-      // Keep the stored copy as its own unsent prompt before the editor's text takes the slot.
-      storeCall("park").then(function (parked) {
-        if (!parked.ok) { showError(COPY.saveRefused); refused = true; return; }
-        if (parked.others) setUnsent(parked.others);
-        saveDraft();
-      }, function () {});
+      parkThenSave();
     } else if (text.trim()) {
       saveDraft();
     }
     setUnsent(reply.others || []);
+  }
+
+  // Keeps the stored copy as its own unsent prompt before the editor's text
+  // takes the slot. Typing goes on meanwhile; only saving waits, and the save
+  // after the park sends whatever the editor holds by then.
+  function parkThenSave() {
+    parking = true;
+    storeCall("park").then(function (reply) {
+      if (!reply.ok) { parkFailed(); return; }
+      parking = false;
+      if (reply.others) setUnsent(reply.others);
+      saveDraft();
+    }, parkFailed);
+  }
+
+  function parkFailed() {
+    showError(COPY.saveRefused, {
+      label: COPY.tryAgain,
+      run: function () { $("error").hidden = true; parkThenSave(); }
+    });
   }
 
   function applyChanged(msg) {
@@ -462,7 +483,9 @@
         // The store page lets go of the draft on pagehide, also when this page
         // goes into the back/forward cache: take it again on the way back.
         window.addEventListener("pageshow", function (e) {
-          if (e.persisted && store.state === "ready") storeCall("open", { id: cfg.draft_id }).then(applyOpen, function () {});
+          if (!e.persisted || store.state !== "ready") return;
+          store.state = "loading";
+          storeCall("open", { id: cfg.draft_id }).then(applyOpen, showStoreDown);
         });
         connectStore(0);
       }
