@@ -48,10 +48,11 @@ it shows up under Unsent the next time.
 
 The list is per machine, and per host name in the address bar: `localhost`
 and `127.0.0.1` are separate lists, each Lima VM is its own host name, and
-nothing is shared across machines. Every bp on a machine serves its pages
-from a shared store port, so they all see one list: 27182 by default, set
-with `--store-port` or `BP_STORE_PORT`. It must differ from `--port`.
-Changing it starts a fresh list.
+nothing is shared across machines. Each run serves its page from its own
+port; the list lives in a small store page that every bp on a machine
+serves from one shared store port, so they all see one list: 27182 by
+default, set with `--store-port` or `BP_STORE_PORT`. In write mode it must
+differ from `--port`. Changing it starts a fresh list.
 
 bp never stores prompt text; it only keeps a key at
 `~/.local/state/beautiful-prompter/store.key` (under `XDG_STATE_HOME` when
@@ -72,8 +73,8 @@ When Claude Code runs on a machine other than the one with your browser (a
 VM, a remote dev box), set `BP_BIND=0.0.0.0` and `BP_URL_HOST=<reachable host
 or IP>` in that environment. `BP_PORT` fixes the port if your network setup
 needs it. The store port must be reachable too, and every bp on one machine
-should use the same `BP_BIND`. The skill never sets these itself; the printed URL is already the
-one to open.
+should use the same `BP_BIND`. The skill never sets these itself; the
+printed URL is already the one to open.
 
 ## Development
 

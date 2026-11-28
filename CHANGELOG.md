@@ -12,8 +12,9 @@ All notable changes to Beautiful Prompter are recorded here. The format follows
 - An "Unsent" tab lists prompts that were written on this machine and never
   sent, with where and when each was written and its size. A row loads the
   prompt; each can be deleted after a confirm.
-- `--store-port` / `BP_STORE_PORT` (default 27182): the port every bp on a
-  machine shares so that their pages see one list.
+- `--store-port` / `BP_STORE_PORT` (default 27182): the port of the store
+  page that every bp on a machine shares, so that their pages see one list.
+  Each run still serves its own page from its own port.
 
 ### Changed
 - Cancel keeps the text: it shows up under Unsent the next time.
