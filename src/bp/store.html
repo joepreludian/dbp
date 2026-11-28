@@ -14,10 +14,16 @@
 
 var PREFIX = "bp:draft:";
 var TITLE_MAX = 200;
+var ROLL_MS = 120; // how long a roll call waits for answers
+var PUSH_MS = 150; // at most one `others` push per this long
 var MARKERS = /^(?:\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+))+/;
 
 var cfg = JSON.parse(document.getElementById("bp-store-config").textContent);
 var held = null; // the id this page holds, or null
+var parentOrigin = null; // origin of the last accepted request; pushes go there
+var channel = null; // BroadcastChannel "bp-store", shared with the other store pages
+var rolls = new Map(); // roll call nonce -> Set of ids other pages answered with
+var pushTimer = null; // pending coalesced `others` push
 
 function storage() {
   return window.localStorage; // may throw when storage is blocked
@@ -80,25 +86,104 @@ function summaries(ls, heldByOthers) {
   return out;
 }
 
-// Every reply that carries `others` goes through here. `act` runs once we know
-// which ids other pages hold, reads storage then, and returns the reply fields.
-function withOthers(act, answer) {
-  var heldByOthers = new Set(); // no presence yet: nobody else holds anything
-  var fields;
+function newId() {
+  var bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  var hex = "";
+  for (var i = 0; i < bytes.length; i++) hex += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+  return hex;
+}
+
+function broadcast(data) {
+  if (!channel) return;
   try {
-    var ls = storage();
-    fields = act(ls, heldByOthers);
-    fields.others = summaries(ls, heldByOthers);
+    channel.postMessage(data);
   } catch (err) {
-    answer({ ok: false, error: "blocked" });
-    return;
+    // a closed channel just means nobody hears us
   }
-  fields.ok = true;
-  answer(fields);
+}
+
+// Asks the other store pages which ids they hold, fresh every time: a tab that
+// crashed never said goodbye, so nothing remembered can be trusted.
+function rollCall(done) {
+  var n = newId();
+  var ids = new Set();
+  rolls.set(n, ids);
+  broadcast({ t: "who", n: n });
+  setTimeout(function () {
+    rolls.delete(n);
+    done(ids);
+  }, channel ? ROLL_MS : 0);
 }
 
 function writeError(err) {
   return err && err.name === "QuotaExceededError" ? "quota" : "blocked";
+}
+
+// Every reply that carries `others` goes through here. `act` runs after the
+// roll call, so it and the summaries read storage as it is then. It returns
+// the reply fields; a refusal ({ok: false, error}) still carries `others`.
+function withOthers(act, answer) {
+  rollCall(function (heldByOthers) {
+    var fields;
+    try {
+      var ls = storage();
+      fields = act(ls, heldByOthers);
+      fields.others = summaries(ls, heldByOthers);
+    } catch (err) {
+      answer({ ok: false, error: writeError(err) });
+      return;
+    }
+    if (fields.ok !== false) fields.ok = true;
+    answer(fields);
+  });
+}
+
+function push(fields) {
+  if (parentOrigin === null) return;
+  fields.bp = "store";
+  fields.type = "changed";
+  window.parent.postMessage(fields, parentOrigin);
+}
+
+// Another page changed this page's own entry: tell the parent at once.
+function pushOwn() {
+  if (held === null) return;
+  var own;
+  try {
+    own = readEntry(storage(), held);
+  } catch (err) {
+    return;
+  }
+  push({ own: own });
+}
+
+// The other entries, or who holds them, changed. One push per PUSH_MS at most;
+// anything that happens while one is waiting is in it, because the roll call
+// and the storage read come after the wait. A change during the roll call
+// itself schedules the next push.
+function schedulePush() {
+  if (parentOrigin === null || pushTimer !== null) return;
+  pushTimer = setTimeout(function () {
+    pushTimer = null;
+    rollCall(function (heldByOthers) {
+      var others;
+      try {
+        others = summaries(storage(), heldByOthers);
+      } catch (err) {
+        return;
+      }
+      push({ others: others });
+    });
+  }, PUSH_MS);
+}
+
+// Copies an entry under a new id, keeping its text, updated and origin.
+function rekey(ls, e) {
+  var id = newId();
+  var copy = { v: 1, id: id, text: e.text, updated: e.updated, origin: e.origin };
+  ls.setItem(PREFIX + id, JSON.stringify(copy));
+  return id;
 }
 
 function isId(id) {
@@ -109,6 +194,7 @@ var ops = {
   open: function (msg, answer) {
     if (!isId(msg.id)) return answer({ ok: false, error: "op" });
     held = msg.id;
+    broadcast({ t: "moved" });
     withOthers(function (ls) {
       return { own: readEntry(ls, held) };
     }, answer);
@@ -152,7 +238,59 @@ var ops = {
       return { removed: removed };
     }, answer);
   },
+  // Moves another entry into the own slot. Every write lands before the key it
+  // replaces goes away, so a race can at worst leave a duplicate, never a loss.
+  take: function (msg, answer) {
+    if (held === null || !isId(msg.from) || msg.from === held) return answer({ ok: false, error: "op" });
+    var from = msg.from;
+    var mine = held; // the slot asked for, even if the hold changes during the roll call
+    withOthers(function (ls, heldByOthers) {
+      if (heldByOthers.has(from)) return { ok: false, error: "held" };
+      var src = readEntry(ls, from);
+      if (!src) return { ok: false, error: "gone" };
+      var own = readEntry(ls, mine);
+      if (own) rekey(ls, own);
+      var entry = { v: 1, id: mine, text: src.text, updated: src.updated, origin: src.origin };
+      ls.setItem(PREFIX + mine, JSON.stringify(entry));
+      ls.removeItem(PREFIX + from);
+      return { entry: entry };
+    }, answer);
+  },
+  park: function (msg, answer) {
+    withOthers(function (ls) {
+      var own = held === null ? null : readEntry(ls, held);
+      if (!own) return { parked: null };
+      var id = rekey(ls, own);
+      ls.removeItem(PREFIX + held);
+      return { parked: id };
+    }, answer);
+  },
+  release: function (msg, answer) {
+    held = null;
+    broadcast({ t: "moved" });
+    answer({ ok: true });
+  },
 };
+
+function onChannel(event) {
+  var m = event && event.data;
+  if (!m || typeof m !== "object") return;
+  if (m.t === "who") {
+    if (held !== null && typeof m.n === "string") broadcast({ t: "here", n: m.n, id: held });
+  } else if (m.t === "here") {
+    var ids = rolls.get(m.n);
+    if (ids && isId(m.id)) ids.add(m.id);
+  } else if (m.t === "moved") {
+    schedulePush();
+  }
+}
+
+function onStorage(event) {
+  var k = event && event.key;
+  if (typeof k !== "string" || k.indexOf(PREFIX) !== 0) return;
+  if (held !== null && k === PREFIX + held) pushOwn();
+  else schedulePush();
+}
 
 function hostOf(origin) {
   try {
@@ -169,6 +307,7 @@ if (cfg && cfg.v === 1 && typeof cfg.key === "string") {
     if (hostOf(event.origin) !== location.hostname) return;
     if (!msg || typeof msg !== "object" || msg.bp !== "store" || msg.key !== cfg.key) return;
     var origin = event.origin;
+    parentOrigin = origin;
     var seq = msg.seq;
     function answer(fields) {
       fields.bp = "store";
@@ -179,6 +318,17 @@ if (cfg && cfg.v === 1 && typeof cfg.key === "string") {
     var op = Object.prototype.hasOwnProperty.call(ops, msg.op) ? ops[msg.op] : null;
     if (!op) return answer({ ok: false, error: "op" });
     op(msg, answer);
+  });
+  try {
+    channel = new BroadcastChannel("bp-store");
+    channel.onmessage = onChannel;
+  } catch (err) {
+    channel = null; // no channel: this page is alone as far as it can tell
+  }
+  window.addEventListener("storage", onStorage);
+  window.addEventListener("pagehide", function () {
+    held = null;
+    broadcast({ t: "moved" });
   });
   window.parent.postMessage({ bp: "store", type: "ready", v: 1 }, "*");
 }
