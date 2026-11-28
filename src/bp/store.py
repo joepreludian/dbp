@@ -28,9 +28,10 @@ def _read_usable(path: Path) -> str | None:
 
 
 def load_or_create_key(env: Mapping[str, str]) -> str | None:
-    path = key_path(env)
     try:
+        path = key_path(env)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(path.parent, 0o700)
         existing = _read_usable(path)
         if existing:
             return existing
@@ -57,7 +58,7 @@ def load_or_create_key(env: Mapping[str, str]) -> str | None:
                 os.unlink(tmp)
             except OSError:
                 pass
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
         return None
 
 

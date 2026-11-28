@@ -58,3 +58,19 @@ def test_no_key_when_the_state_dir_cannot_be_used(tmp_path):
     blocker = tmp_path / "file"
     blocker.write_text("x")
     assert load_or_create_key({"XDG_STATE_HOME": str(blocker)}) is None
+
+
+def test_no_key_when_home_cannot_be_resolved(monkeypatch):
+    def boom():
+        raise RuntimeError("no home")
+    monkeypatch.setattr(Path, "home", staticmethod(boom))
+    assert load_or_create_key({}) is None
+
+
+def test_existing_directory_is_tightened_to_private(tmp_path):
+    env = {"XDG_STATE_HOME": str(tmp_path)}
+    path = key_path(env)
+    path.parent.mkdir(parents=True)
+    path.parent.chmod(0o755)
+    assert load_or_create_key(env)
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
