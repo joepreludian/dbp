@@ -245,6 +245,8 @@ def build_config(
     context: dict | None = None,
     store_key: str | None = None,
     store_key_path: str | None = None,
+    saving: bool = False,
+    drafts_dir: str | None = None,
 ) -> dict:
     config: dict = {"mode": opts.mode, "token": token, "title": opts.title, "version": __version__}
     config["context"] = context if context is not None else detect_context(Path.cwd())
@@ -263,6 +265,8 @@ def build_config(
             store_key=store_key,
             store_port=opts.store_port if store_key else None,
             store_key_path=store_key_path,
+            drafts=saving,  # whether this run saves the prompt to a file
+            drafts_dir=drafts_dir,
         )
     return config
 
@@ -277,8 +281,21 @@ def run(opts: Options) -> int:
     store_key: str | None = None
     store_path: str | None = None
     store = None
+    context: dict | None = None
+    drafts = None
+    drafts_path: str | None = None
     if opts.mode == "write":
+        from bp.drafts import drafts_dir, new_id, open_drafts
         from bp.store import StoreListener, key_path, load_or_create_key
+
+        # The header context is also where each unsent prompt says it was written.
+        context = detect_context(Path.cwd())
+        try:
+            drafts_path = str(drafts_dir(os.environ))
+        except (OSError, RuntimeError, ValueError):
+            drafts_path = "~/.local/state/beautiful-prompter/drafts"
+        # None when the folder cannot be used: the page says so and bp still works.
+        drafts = open_drafts(os.environ, new_id(), context)
 
         try:
             store_path = str(key_path(os.environ))
@@ -289,11 +306,22 @@ def run(opts: Options) -> int:
         if store_key:
             store = StoreListener(opts.bind, opts.store_port, store_key)
     try:
-        config = build_config(opts, document, token, store_key=store_key, store_key_path=store_path)
-        server = PrompterServer(config, opts.bind, opts.port, store=store)
+        config = build_config(
+            opts,
+            document,
+            token,
+            context=context,
+            store_key=store_key,
+            store_key_path=store_path,
+            saving=drafts is not None,
+            drafts_dir=drafts_path,
+        )
+        server = PrompterServer(config, opts.bind, opts.port, store=store, drafts=drafts)
     except OSError as exc:
         if store is not None:
             store.close()
+        if drafts is not None:
+            drafts.close()
         if opts.port:
             raise UsageError(f"port {opts.port} in use or unavailable on {opts.bind}") from exc
         raise UsageError(f"cannot listen on {opts.bind}: {exc}") from exc

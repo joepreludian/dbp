@@ -314,3 +314,19 @@ def test_write_runs_without_a_home_directory(monkeypatch, capsys):
     assert "Beautiful Prompter is waiting at" in capsys.readouterr().err
     assert seen["store_key"] is None
     assert isinstance(seen["store_key_path"], str) and seen["store_key_path"]
+    assert seen["saving"] is False
+    assert seen["drafts_dir"] == "~/.local/state/beautiful-prompter/drafts"
+
+
+def test_build_config_write_says_whether_it_saves():
+    from bp.cli import Options, build_config
+    opts = Options("write", None, "127.0.0.1", "localhost", 0, None, None, True, None)
+    cfg = build_config(opts, None, "T", context=CTX, saving=True, drafts_dir="/s/drafts")
+    assert (cfg["drafts"], cfg["drafts_dir"]) == (True, "/s/drafts")
+    assert build_config(opts, None, "T", context=CTX, drafts_dir="/s/drafts")["drafts"] is False
+
+
+def test_build_config_show_has_no_drafts_fields():
+    from bp.cli import Options, build_config
+    opts = Options("show", Path("a.md"), "127.0.0.1", "localhost", 0, None, None, True, None)
+    assert not {"drafts", "drafts_dir"} & set(build_config(opts, "x", "T", context=CTX, saving=True, drafts_dir="/s"))

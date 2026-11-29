@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -270,5 +271,104 @@ def test_write_run_without_a_key_file_still_answers(tmp_path):
     assert cfg["store_key"] is None and cfg["store_port"] is None
     assert cfg["store_key_path"] == str(blocker / "beautiful-prompter" / "store.key")
     assert store_answers(int(os.environ["BP_STORE_PORT"])) is None
+    assert post(port, "/answer", {"k": token, "text": "ok"}) == 200
+    assert finish(proc)[0] == 0
+
+
+def call(port, path, obj=None):
+    """GET when obj is None, else POST. Returns (status, parsed JSON)."""
+    data = None if obj is None else json.dumps(obj).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as res:
+            return res.status, json.loads(res.read().decode())
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read().decode() or "{}")
+
+
+def drafts_folder():
+    return Path(os.environ["XDG_STATE_HOME"]) / "beautiful-prompter" / "drafts"
+
+
+def names(pattern):
+    return sorted(p.name for p in drafts_folder().glob(pattern))
+
+
+def test_write_config_says_it_saves():
+    proc, _, _, port, token = start("write")
+    cfg = page_config(port, token)
+    assert cfg["drafts"] is True and cfg["drafts_dir"] == str(drafts_folder())
+    assert post(port, "/cancel", {"k": token}) == 200
+    finish(proc)
+
+
+def test_answer_removes_the_draft_file():
+    proc, _, _, port, token = start("write")
+    assert call(port, "/draft", {"k": token, "text": "to send"}) == (200, {"ok": True})
+    assert len(names("*.json")) == 1
+    assert post(port, "/answer", {"k": token, "text": "to send"}) == 200
+    assert finish(proc)[0] == 0 and names("*") == []
+
+
+def test_cancel_keeps_the_draft_file():
+    proc, _, _, port, token = start("write")
+    call(port, "/draft", {"k": token, "text": "kept on cancel"})
+    assert post(port, "/cancel", {"k": token}) == 200
+    assert finish(proc)[0] == 1
+    assert [json.loads((drafts_folder() / n).read_text())["text"] for n in names("*.json")] == ["kept on cancel"]
+
+
+def test_timeout_keeps_the_draft_file():
+    proc, _, _, port, token = start("write", "--timeout", "1.5")
+    call(port, "/draft", {"k": token, "text": "kept on timeout"})
+    assert finish(proc)[0] == 124 and len(names("*.json")) == 1 and names("*.open") == []
+
+
+def test_sigint_keeps_the_file_and_removes_the_marker():
+    proc, _, _, port, token = start("write")
+    call(port, "/draft", {"k": token, "text": "kept on kill"})
+    tab = socket.create_connection(("127.0.0.1", port), timeout=5)
+    tab.sendall(f"GET /presence?k={token}&tab=a HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+    deadline = time.monotonic() + 3
+    while not names("*.open") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert len(names("*.open")) == 1
+    proc.send_signal(signal.SIGINT)
+    assert finish(proc)[0] == 130
+    tab.close()
+    assert len(names("*.json")) == 1 and names("*.open") == []
+
+
+def test_a_second_run_lists_the_first_ones_prompt():
+    first, _, _, port1, token1 = start("write")
+    second, _, _, port2, token2 = start("write")
+    call(port1, "/draft", {"k": token1, "text": "# From the first"})
+    status, body = call(port2, f"/drafts?k={token2}")
+    assert status == 200 and body["own"] is None
+    assert [(o["title"], o["held"]) for o in body["others"]] == [("From the first", False)]
+    assert body["others"][0]["origin"]["folder"] == "src"
+    for proc, port, token in ((first, port1, token1), (second, port2, token2)):
+        assert post(port, "/cancel", {"k": token}) == 200
+        finish(proc)
+
+
+def test_show_run_has_no_drafts(tmp_path):
+    doc = tmp_path / "d.md"
+    doc.write_text("x", encoding="utf-8")
+    proc, _, _, port, token = start("show", str(doc))
+    assert not {"drafts", "drafts_dir"} & set(page_config(port, token))
+    assert call(port, f"/drafts?k={token}")[0] == 404 and not drafts_folder().exists()
+    proc.send_signal(signal.SIGINT)
+    finish(proc)
+
+
+def test_write_run_with_an_unusable_folder_still_answers(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    proc, _, _, port, token = start("write", env={"XDG_STATE_HOME": str(blocker)})
+    cfg = page_config(port, token)
+    assert cfg["drafts"] is False and cfg["drafts_dir"] == str(blocker / "beautiful-prompter" / "drafts")
+    assert call(port, "/draft", {"k": token, "text": "x"})[0] == 404
     assert post(port, "/answer", {"k": token, "text": "ok"}) == 200
     assert finish(proc)[0] == 0
