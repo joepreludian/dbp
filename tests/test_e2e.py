@@ -305,7 +305,7 @@ def test_write_config_says_it_saves():
 
 def test_answer_removes_the_draft_file():
     proc, _, _, port, token = start("write")
-    assert call(port, "/draft", {"k": token, "text": "to send"}) == (200, {"ok": True})
+    assert call(port, "/draft", {"k": token, "text": "to send"}) == (200, {"ok": True, "seq": 1})
     assert len(names("*.json")) == 1
     assert post(port, "/answer", {"k": token, "text": "to send"}) == 200
     assert finish(proc)[0] == 0 and names("*") == []

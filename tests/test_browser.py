@@ -1,4 +1,4 @@
-"""Opt-in smoke test: the write page and its store in a real headless Chromium.
+"""Opt-in smoke test: the write page and its unsent prompts in a real headless Chromium.
 
 Skipped unless BP_BROWSER names a Chromium or Chrome binary.
 """
@@ -8,101 +8,28 @@ import os
 import select
 import signal
 import subprocess
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
-from tests.test_e2e import finish, page_config, post, start
+from tests.test_e2e import finish, post, start
 
 BROWSER = os.environ.get("BP_BROWSER")
 pytestmark = pytest.mark.skipif(not BROWSER, reason="set BP_BROWSER to a Chromium binary to run")
 
-SEED_PAGE = """<!doctype html>
-<html><body><iframe id="f" src="http://localhost:%(store_port)d/"></iframe>
-<script>
-var KEY = %(key)s, DRAFTS = %(drafts)s, ORIGIN = "http://localhost:%(store_port)d";
-var frame = document.getElementById("f"), seq = 0, waiting = null, started = false;
-function done(text) { document.body.textContent = text; }
-var timer = setTimeout(function () { done("NOANSWER"); }, 3000);
-function call(op, args) {
-  return new Promise(function (resolve) {
-    var msg = Object.assign({bp: "store", key: KEY, seq: ++seq, op: op}, args);
-    waiting = {seq: msg.seq, resolve: resolve};
-    frame.contentWindow.postMessage(msg, ORIGIN);
-  });
-}
-async function run() {
-  for (var i = 0; i < DRAFTS.length; i++) {
-    await call("open", {id: DRAFTS[i][0]});
-    await call("save", {text: DRAFTS[i][1], origin: "seed"});
-    await call("release", {});
-  }
-  clearTimeout(timer);
-  done("SEEDED");
-}
-window.addEventListener("message", function (e) {
-  var m = e.data;
-  if (e.origin !== ORIGIN || !m || m.bp !== "store") return;
-  if (m.type === "ready" && !started) { started = true; run(); }
-  else if (m.type === "reply" && waiting && waiting.seq === m.seq) waiting.resolve(m);
-});
-</script></body></html>
-"""
+def seed(drafts):
+    folder = Path(os.environ["XDG_STATE_HOME"]) / "beautiful-prompter" / "drafts"
+    folder.mkdir(parents=True, exist_ok=True)
+    for draft_id, text in drafts:
+        (folder / f"{draft_id}.json").write_text(
+            json.dumps({"v": 1, "text": text, "updated": 1795970536000, "origin": {"host": "seed"}}), encoding="utf-8")
+    return folder
 
 
-def dump(url, profile):
-    out = subprocess.run(
-        [BROWSER, "--headless=new", "--disable-gpu", f"--user-data-dir={profile}",
-         "--virtual-time-budget=8000", "--dump-dom", url],
-        capture_output=True, timeout=60, check=True,
-    )
-    return out.stdout.decode()
-
-
-def seed(store_port, key, drafts, profile):
-    page = SEED_PAGE % {
-        "store_port": store_port, "key": json.dumps(key), "drafts": json.dumps(drafts),
-    }
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            body = page.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args):
-            pass
-
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        return dump(f"http://localhost:{server.server_port}/", profile)
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def tag(dom, element_id):
-    """The opening tag of the element with this id."""
-    start_at = dom.index(f'id="{element_id}"')
-    begin = dom.rfind("<", 0, start_at)
-    return dom[begin:dom.index(">", start_at) + 1]
-
-
-def is_hidden(dom, element_id):
-    return any(a == "hidden" or a.startswith("hidden=") for a in tag(dom, element_id).split())
-
-
-def element(dom, element_id):
-    begin = dom.index(f'id="{element_id}"')
-    begin = dom.index(">", begin) + 1
-    return dom[begin:dom.index("</", begin)]
+def stored(folder):
+    """The texts of the prompt files in the folder."""
+    return sorted(json.loads(p.read_text(encoding="utf-8"))["text"] for p in folder.glob("*.json"))
 
 
 def cancel(proc, port, token):
@@ -123,57 +50,7 @@ def session():
 
 
 def old_drafts():
-    return [("old1", "# First prompt\nbody"), ("old2", "Second prompt")]
-
-
-def test_unsent_prompts_from_an_earlier_session_are_listed(tmp_path, session):
-    proc, url, port, token = session
-    cfg = page_config(port, token)
-    profile = tmp_path / "profile"
-    assert "SEEDED" in seed(int(os.environ["BP_STORE_PORT"]), cfg["store_key"], old_drafts(), profile)
-    dom = dump(url, profile)
-    tab = tag(dom, "tab-unsent")
-    assert not is_hidden(dom, "tab-unsent")
-    assert 'aria-selected="true"' in tab
-    assert "2" in element(dom, "unsent-count")
-    assert "First prompt" in dom and "Second prompt" in dom
-    assert "# First prompt" not in dom
-    cancel(proc, port, token)
-
-
-def test_own_prompt_is_restored(tmp_path, session):
-    proc, url, port, token = session
-    cfg = page_config(port, token)
-    profile = tmp_path / "profile"
-    drafts = [(cfg["draft_id"], "restored text")]
-    assert "SEEDED" in seed(int(os.environ["BP_STORE_PORT"]), cfg["store_key"], drafts, profile)
-    dom = dump(url, profile)
-    assert "13 chars" in element(dom, "count")
-    assert is_hidden(dom, "tab-unsent")
-    cancel(proc, port, token)
-
-
-def test_another_host_name_sees_nothing(tmp_path, session):
-    proc, url, port, token = session
-    cfg = page_config(port, token)
-    profile = tmp_path / "profile"
-    assert "SEEDED" in seed(int(os.environ["BP_STORE_PORT"]), cfg["store_key"], old_drafts(), profile)
-    dom = dump(url.replace("localhost", "127.0.0.1"), profile)
-    assert is_hidden(dom, "tab-unsent")
-    # positive control: the same profile through localhost does list them
-    assert not is_hidden(dump(url, profile), "tab-unsent")
-    cancel(proc, port, token)
-
-
-def test_a_page_without_the_key_gets_no_answer(tmp_path, session):
-    proc, url, port, token = session
-    cfg = page_config(port, token)
-    store_port = int(os.environ["BP_STORE_PORT"])
-    # positive control: the right key is answered by this same store
-    assert "SEEDED" in seed(store_port, cfg["store_key"], old_drafts(), tmp_path / "control")
-    dom = seed(store_port, "WRONG" * 9, old_drafts(), tmp_path / "profile")
-    assert "NOANSWER" in dom
-    cancel(proc, port, token)
+    return [("old-11111111", "# First prompt\nbody"), ("old-22222222", "Second prompt")]
 
 
 class Browser:
@@ -225,15 +102,8 @@ class Browser:
     def open(self, url):
         target = self.call("Target.createTarget", {"url": url})["targetId"]
         session = self.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
-        tab = Tab(self, session)
-        tab.until('typeof store !== "undefined" && store.state === "ready"')
-        return tab
-
-    def open_raw(self, url):
-        target = self.call("Target.createTarget", {"url": url})["targetId"]
-        session = self.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
-        tab = Tab(self, session)
-        tab.until('document.readyState === "complete"')
+        tab = Tab(self, session, target)
+        tab.until(LOADED)
         return tab
 
     def close(self):
@@ -250,9 +120,18 @@ class Browser:
         os.close(self._from_chrome)
 
 
+LOADED = 'typeof ready !== "undefined" && ready'  # the page has its first list
+
+
 class Tab:
-    def __init__(self, browser, session):
-        self.browser, self.session = browser, session
+    def __init__(self, browser, session, target):
+        self.browser, self.session, self.target = browser, session, target
+
+    def close(self):
+        self.browser.call("Target.closeTarget", {"targetId": self.target})
+
+    def reload(self):
+        self.browser.call("Page.reload", session=self.session)
 
     def ev(self, body):
         """Runs `body` as the inside of an async function in the page; returns its value."""
@@ -273,14 +152,14 @@ class Tab:
                              f"{{ if ({condition}) return true; }} return ({condition});")
                 break
             except AssertionError as exc:
-                # the page was still loading: its first document went away under us
-                if "context" not in str(exc) or time.monotonic() > deadline:
+                # the page was still loading or reloading: its document went away under us
+                if not ("context" in str(exc) or "navigated" in str(exc)) or time.monotonic() > deadline:
                     raise
                 time.sleep(0.1)
         assert ok, f"timed out waiting for {condition}"
 
     def type(self, text):
-        """Replaces the editor's text as typing would, and waits for the store to confirm it."""
+        """Replaces the editor's text as typing would, and waits for the process to confirm it."""
         self.ev(f'var ed = document.getElementById("editor"); ed.value = {json.dumps(text)};'
                 ' ed.dispatchEvent(new Event("input", {bubbles: true})); return 1;')
         self.until(f'saved === ({json.dumps(text)}.trim() ? {json.dumps(text)} : "")')
@@ -298,6 +177,77 @@ def browser(tmp_path):
         b.close()
 
 
+def assert_lists_both(tab):
+    assert tab.ev('return document.getElementById("tab-unsent").hidden;') is False
+    assert tab.ev('return document.getElementById("tab-unsent").getAttribute("aria-selected");') == "true"
+    assert tab.ev('return document.getElementById("unsent-count").textContent;') == "2"
+    html = tab.ev("return document.documentElement.outerHTML;")
+    assert "First prompt" in html and "Second prompt" in html
+    assert "# First prompt" not in html
+
+
+def test_unsent_prompts_from_an_earlier_session_are_listed(browser, session):
+    proc, url, port, token = session
+    seed(old_drafts())
+    assert_lists_both(browser.open(url))
+    cancel(proc, port, token)
+
+
+def test_another_host_name_shows_the_same_list(browser, session):
+    proc, url, port, token = session
+    seed(old_drafts())
+    assert "localhost" in url
+    assert_lists_both(browser.open(url.replace("localhost", "127.0.0.1")))
+    cancel(proc, port, token)
+
+
+def test_reload_restores_the_text(browser, session):
+    proc, url, port, token = session
+    tab = browser.open(url)
+    tab.type("restored text")
+    tab.ev("window.beforeReload = true; return 1;")
+    tab.reload()
+    tab.until('typeof beforeReload === "undefined" && ' + LOADED
+              + ' && document.getElementById("editor").value === "restored text"')
+    assert tab.ev('return document.getElementById("tab-unsent").hidden;') is True
+    cancel(proc, port, token)
+
+
+def test_a_row_loads_into_the_editor_and_leaves_the_list(browser, session):
+    proc, url, port, token = session
+    folder = seed([("old-11111111", "ROW TEXT\nwith a second line")])
+    tab = browser.open(url)
+    assert tab.ev('return document.getElementById("tab-unsent").getAttribute("aria-selected");') == "true"
+    tab.ev('document.querySelector("#unsent-list button").click(); return 1;')
+    tab.until('document.getElementById("editor").value === "ROW TEXT\\nwith a second line"')
+    assert tab.ev('return document.getElementById("tab-write").getAttribute("aria-selected");') == "true"
+    assert tab.ev('return document.getElementById("tab-unsent").hidden;') is True
+    assert stored(folder) == ["ROW TEXT\nwith a second line"]
+    cancel(proc, port, token)
+
+
+def test_a_closed_tabs_prompt_can_be_picked_while_its_process_waits(browser, session):
+    proc, url, port, token = session
+    left = browser.open(url)
+    left.type("LEFT BEHIND")
+    other, other_url, _, other_port, other_token = start("write")
+    try:
+        tab = browser.open(other_url)
+        row = 'document.querySelector("#unsent-list button")'
+        tab.until(f"{row} && {row}.disabled")
+        assert "Open in another tab" in tab.ev('return document.getElementById("unsent-list").textContent;')
+        left.close()
+        tab.until(f'(window.dispatchEvent(new Event("focus")), {row} && !{row}.disabled)')
+        tab.ev(f"{row}.click(); return 1;")
+        tab.until('document.getElementById("editor").value === "LEFT BEHIND"')
+        assert proc.poll() is None  # the first run is still waiting for its answer
+        cancel(other, other_port, other_token)
+    finally:
+        if other.poll() is None:
+            other.send_signal(signal.SIGINT)
+            finish(other)
+
+
 def test_the_caret_stays_put_when_the_window_regains_focus(browser, session):
     proc, url, port, token = session
     tab = browser.open(url)
@@ -305,16 +255,16 @@ def test_the_caret_stays_put_when_the_window_regains_focus(browser, session):
     result = tab.ev("""
         var ed = document.getElementById("editor");
         ed.focus(); ed.setSelectionRange(3, 3);
-        var real = storeCall, listed = false;
-        storeCall = function (op, args) {
-          var p = real(op, args);
-          if (op === "list") p.then(function () { listed = true; });
+        var real = api, listed = false;
+        api = function (path, body) {
+          var p = real(path, body);
+          if (path === "/drafts") p.then(function () { listed = true; });
           return p;
         };
         window.dispatchEvent(new Event("focus"));
         for (const end = Date.now() + 4000; Date.now() < end && !listed;) await sleep(50);
         await sleep(0);
-        storeCall = real;
+        api = real;
         return {listed: listed, caret: ed.selectionStart, end: ed.selectionEnd, same: saved === ed.value};
     """)
     assert result == {"listed": True, "caret": 3, "end": 3, "same": True}
@@ -338,38 +288,48 @@ def test_a_whitespace_only_tab_follows_the_other_tab(browser, session):
     cancel(proc, port, token)
 
 
-def test_a_row_clicked_while_sending_is_not_lost(tmp_path, session):
+def test_a_late_mirrored_text_does_not_undo_a_newer_save(browser, session):
     proc, url, port, token = session
-    cfg = page_config(port, token)
-    store_port = int(os.environ["BP_STORE_PORT"])
-    profile = tmp_path / "profile"
-    assert "SEEDED" in seed(store_port, cfg["store_key"], [("old1", "ROW TEXT that was never sent")], profile)
-    b = Browser(profile)
-    other = None
-    try:
-        tab = b.open(url)
-        tab.ev('showTab("write"); return 1;')
-        tab.type("SENT TEXT")
-        tab.ev("""
-            var real = window.fetch;
-            window.fetch = function (u, o) { return new Promise((r) => setTimeout(r, 1500)).then(() => real(u, o)); };
-            window.confirm = function () { return true; };
-            showTab("unsent"); await sleep(400);
-            send();
-            document.querySelector("#unsent-list button").click();
-            return 1;
-        """)
-        tab.until('!document.getElementById("idle").hidden')
-        code, out, _ = finish(proc)
-        assert (code, out) == (0, b"SENT TEXT")
-        # a second run takes over the freed store port, so its storage can be read
-        other, _, _, port2, token2 = start("write")
-        page_config(port2, token2)
-        store = b.open_raw(f"http://localhost:{store_port}/")
-        texts = store.ev("return Object.keys(localStorage).map((k) => JSON.parse(localStorage.getItem(k)).text);")
-        assert texts == ["ROW TEXT that was never sent"]
-    finally:
-        b.close()
-        if other is not None:
-            other.send_signal(signal.SIGINT)
-            finish(other)
+    tab = browser.open(url)
+    tab.type("newer text")                                    # the first change of this run: number 1
+    tab.ev('onMirror("", 1); return 1;')                      # another tab's older text, arriving late
+    assert tab.editor() == "newer text"
+    tab.ev('onMirror("from the other tab", 2); return 1;')    # positive control: a newer one is followed
+    assert tab.editor() == "from the other tab"
+    cancel(proc, port, token)
+
+
+def test_a_take_in_one_tab_shows_in_the_other(browser, session):
+    proc, url, port, token = session
+    folder = seed([("old-11111111", "ROW TEXT")])
+    one, two = browser.open(url), browser.open(url)
+    two.ev('showTab("write"); return 1;')
+    two.type("typed before")
+    one.until('document.getElementById("editor").value === "typed before"')
+    two.ev('showTab("unsent"); document.querySelector("#unsent-list button").click(); return 1;')
+    two.until('document.getElementById("editor").value === "ROW TEXT"')
+    one.until('document.getElementById("editor").value === "ROW TEXT"')
+    one.type("ROW TEXT, continued")
+    assert stored(folder) == ["ROW TEXT, continued", "typed before"]
+    cancel(proc, port, token)
+
+
+def test_a_row_clicked_while_sending_is_not_lost(browser, session):
+    proc, url, port, token = session
+    folder = seed([("old-11111111", "ROW TEXT that was never sent")])
+    tab = browser.open(url)
+    tab.ev('showTab("write"); return 1;')
+    tab.type("SENT TEXT")
+    tab.ev("""
+        var real = window.fetch;
+        window.fetch = function (u, o) { return new Promise((r) => setTimeout(r, 1500)).then(() => real(u, o)); };
+        window.confirm = function () { return true; };
+        showTab("unsent"); await sleep(400);
+        send();
+        document.querySelector("#unsent-list button").click();
+        return 1;
+    """)
+    tab.until('!document.getElementById("idle").hidden')
+    code, out, _ = finish(proc)
+    assert (code, out) == (0, b"SENT TEXT")
+    assert stored(folder) == ["ROW TEXT that was never sent"]

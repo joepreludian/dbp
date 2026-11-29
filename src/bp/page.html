@@ -77,7 +77,8 @@
         <div id="unsent" hidden class="flex-1 min-h-0 overflow-y-auto px-5 py-4">
           <div class="mb-3 flex items-baseline gap-3 text-xs text-paper-muted dark:text-ink-muted">
             <span id="unsent-intro"></span>
-            <button id="unsent-clear" type="button" class="ml-auto flex-none underline underline-offset-2 hover:text-paper-ink dark:hover:text-ink-text"></button>
+            <button id="unsent-new" type="button" class="ml-auto flex-none underline underline-offset-2 hover:text-paper-ink dark:hover:text-ink-text"></button>
+            <button id="unsent-clear" type="button" class="flex-none underline underline-offset-2 hover:text-paper-ink dark:hover:text-ink-text"></button>
           </div>
           <ul id="unsent-list" class="space-y-2"></ul>
         </div>
@@ -235,12 +236,13 @@
     cancelledText: "Nothing was sent. You can close this tab.",
     confirmCancelKeep: "Cancel without sending? Your text stays under Unsent.",
     cancelledKeptText: "Nothing was sent. Your text is kept under Unsent.",
-    unreachableSaved: "Couldn't reach the Beautiful Prompter process. It may have exited. Your text is saved under Unsent: close this tab and open Beautiful Prompter again to pick it up.",
-    storeDown: "This prompt is not being saved: the prompt store on port {port} did not answer. Copy your text before closing this tab. Setting BP_STORE_PORT to a free port fixes it for the next run.",
-    noKey: "This prompt is not being saved: bp could not create {path}. Copy your text before closing this tab.",
-    saveRefused: "Couldn't save this prompt in the browser. Delete some unsent prompts, or copy your text before closing this tab.",
+    unreachable: "Couldn't reach the Beautiful Prompter process. It may have exited. Copy your text before closing this tab.",
+    processGone: "The Beautiful Prompter process has exited. Your text was saved up to that point: open Beautiful Prompter again and pick it under Unsent. Nothing typed from now on is saved.",
+    noFolder: "This prompt is not being saved: bp could not write to {dir}. Copy your text before closing this tab.",
+    saveRefused: "Couldn't save this prompt ({reason}). Copy your text before closing this tab.",
     tryAgain: "Try again",
-    unsentIntro: "Prompts written on this machine and never sent.",
+    unsentIntro: "Prompts you wrote and never sent. Pick one to continue it, or start a new one.",
+    newPrompt: "New prompt",
     deleteAll: "Delete all",
     heldElsewhere: "Open in another tab",
     confirmDelete: "Delete this unsent prompt? It can't be recovered.",
@@ -252,7 +254,6 @@
   var $ = function (id) { return document.getElementById(id); };
   var done = false;
   var busy = false;
-  var sentText = null; // the text /answer accepted
 
   function source() { return cfg.mode === "write" ? $("editor") : $("answer"); }
 
@@ -293,146 +294,116 @@
     strip.hidden = false;
   }
 
-  // --- prompt store: a hidden iframe on the shared store port keeps unsent text ---
+  // --- unsent prompts: the bp process behind this page keeps them in files ---
 
-  var READY_MS = 2500; // wait this long for the store page's `ready`
-  var CALL_MS = 3000; // wait this long for one reply
-  var store = { state: "off" }; // "off", "loading", "ready" or "down"
-  var frame = null; // the store iframe
-  var saved = ""; // the text the store last confirmed for this session
+  var RETRY_MS = 2000; // between attempts to learn what the process holds after a lost answer
+  var tabId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  var ready = false; // the first list arrived: until then nothing is saved over the stored copy
+  var loading = false; // the first list is being asked for
+  var saved = ""; // the text the process last confirmed for this session
+  var seen = 0; // the number of the newest change of that text this tab knows
   var unsent = []; // summaries of the other stored prompts
   var refused = false; // the error strip shows COPY.saveRefused
+  var gone = false; // the process stopped answering
   var parking = false; // the stored copy is not parked yet: saving would overwrite it
   var moving = false; // a take is in flight: a late save would overwrite the text it moves in
-  var chose = false; // the opening tab was decided; tabs never switch on their own later
-  var calls = {}; // seq -> {resolve, timer}
-  var lastSeq = 0;
-  var connects = 0; // bumps on every connectStore, so a stale attempt stops
-  var onReady = null; // set while connectStore waits for `ready`
+  var events = null; // the EventSource that keeps this prompt marked as open in a tab
+  var saver = makeSaver(function (text) {
+    return api("/draft", { text: text, tab: tabId });
+  }, onSaved, function () {});
 
-  function storeOrigin() {
-    return location.protocol + "//" + location.hostname + ":" + cfg.store_port;
-  }
-
-  function storeCall(op, args) {
-    return new Promise(function (resolve, reject) {
-      var opening = op === "open" && store.state === "loading";
-      if ((store.state !== "ready" && !opening) || !frame || !frame.contentWindow) {
-        reject(new Error("store not ready"));
-        return;
-      }
-      var seq = ++lastSeq;
-      var message = { bp: "store", key: cfg.store_key, seq: seq, op: op };
-      for (var name in args || {}) {
-        if (Object.prototype.hasOwnProperty.call(args, name) && !(name in message)) message[name] = args[name];
-      }
-      var timer = setTimeout(function () {
-        delete calls[seq];
-        reject(new Error("store did not answer"));
-      }, CALL_MS);
-      calls[seq] = { resolve: resolve, timer: timer };
-      frame.contentWindow.postMessage(message, storeOrigin());
-    });
-  }
-
-  function connectStore(attempt) {
-    var me = ++connects;
-    store.state = "loading";
-    if (frame) frame.remove();
-    frame = document.createElement("iframe");
-    frame.setAttribute("referrerpolicy", "no-referrer");
-    frame.hidden = true;
-    frame.title = "Beautiful Prompter store";
-    frame.src = storeOrigin() + "/";
-
-    function failed() {
-      if (me !== connects) return;
-      onReady = null;
-      clearTimeout(timer);
-      if (attempt === 0) {
-        // Asking the own process makes it try for the store port again.
-        var again = function () { if (me === connects) connectStore(1); };
-        fetch(location.href, { cache: "no-store" }).then(again, again);
-        return;
-      }
-      showStoreDown();
+  // One call to the process behind this page. Without a body it is a GET.
+  // Resolves with the reply of any 200, also a refusal ({ok: false, error});
+  // rejects with "refused" for another status and "unreachable" for no answer.
+  function api(path, body) {
+    var url = path;
+    var options = { cache: "no-store" };
+    if (body === undefined) {
+      url += "?k=" + encodeURIComponent(cfg.token);
+    } else {
+      body.k = cfg.token;
+      options.method = "POST";
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(body);
     }
-
-    var timer = setTimeout(failed, READY_MS);
-    onReady = function (msg) {
-      onReady = null;
-      clearTimeout(timer);
-      if (msg.v !== 1) { failed(); return; }
-      storeCall("open", { id: cfg.draft_id }).then(function (reply) {
-        if (me === connects) applyOpen(reply);
-      }, failed);
-    };
-    document.body.appendChild(frame);
+    return fetch(url, options).then(function (res) {
+      if (res.status !== 200) throw new Error("refused");
+      return res.json();
+    }, function () {
+      throw new Error("unreachable");
+    }).then(function (reply) {
+      reachable();
+      return reply;
+    }, function (err) {
+      if (err.message === "unreachable") processGone();
+      throw err;
+    });
   }
 
-  function showStoreDown() {
-    store.state = "down";
-    showError(COPY.storeDown.replace("{port}", String(cfg.store_port)), {
-      label: COPY.tryAgain,
-      run: function () { $("error").hidden = true; connectStore(0); }
-    });
+  // What to tell the user when the process cannot be reached.
+  function goneText() {
+    return cfg.mode === "write" && cfg.drafts && saved !== "" ? COPY.processGone : COPY.unreachable;
+  }
+
+  // The process stopped answering: say so once. A later answer clears it.
+  function processGone() {
+    if (done || gone) return;
+    gone = true;
+    showError(goneText());
+  }
+
+  function reachable() {
+    if (!gone) return;
+    gone = false;
+    $("error").hidden = true;
+  }
+
+  function loadFirst() {
+    if (ready || loading || done) return;
+    loading = true;
+    api("/drafts").then(function (reply) {
+      loading = false;
+      if (reply.ok && !ready && !done) applyFirst(reply);
+    }, function () { loading = false; });
   }
 
   function saveDraft() {
-    if (done) return Promise.resolve();
-    if (store.state !== "ready" || parking || moving) return Promise.resolve();
-    var text = $("editor").value;
-    return storeCall("save", { text: $("editor").value, origin: cfg.context || {} }).then(function (reply) {
-      if (reply.ok) {
-        saved = text.trim() ? text : "";
-        if (refused) { refused = false; $("error").hidden = true; }
-      } else {
-        showError(COPY.saveRefused);
-        refused = true;
-      }
-      return reply;
-    }, function () {
-      return { ok: false, error: "timeout" };
-    });
+    if (done || !cfg.drafts || !ready || parking || moving) return;
+    saver.push($("editor").value);
   }
 
-  function applyOpen(reply) {
-    if (done) {
-      // Finished while the store was (re)connecting: let go of the prompt, and
-      // drop the stored copy only when it is exactly the text that was sent.
-      store.state = "ready";
-      if (reply.ok && reply.own && reply.own.text === sentText) {
-        storeCall("save", { text: "", origin: cfg.context || {} }).catch(function () {});
-      }
-      storeCall("release").catch(function () {});
-      return;
-    }
-    parking = false;
-    moving = false;
-    $("editor").readOnly = false;
-    store.state = "ready";
+  function onSaved(reply, text) {
+    if (done) return;
     if (!reply.ok) {
-      showError(COPY.saveRefused);
+      showError(COPY.saveRefused.replace("{reason}", reply.reason || reply.error || "no reason given"));
       refused = true;
       return;
     }
-    var text = $("editor").value;
-    var own = reply.own;
-    if (own && !text.trim()) {
-      $("editor").value = own.text;
-      saved = own.text;
+    if (refused) { refused = false; $("error").hidden = true; }
+    if (reply.seq < seen) return; // another tab saved after this: the file holds its text
+    seen = reply.seq;
+    saved = text.trim() ? text : "";
+  }
+
+  // The first list after the page loaded: the only one that may fill the editor.
+  function applyFirst(reply) {
+    ready = true;
+    var editor = $("editor");
+    var others = reply.others || [];
+    var step = firstStep(reply.own, editor.value, others);
+    if (step.editor === "fill") {
+      editor.value = reply.own.text;
+      saved = reply.own.text;
       refresh();
-    } else if (own && text === own.text) {
-      saved = own.text;
-    } else if (own) {
+    } else if (step.editor === "park") {
       parkThenSave();
-    } else if (text.trim()) {
+    } else if (step.editor === "save") {
       saveDraft();
+    } else if (reply.own) {
+      saved = reply.own.text;
     }
-    setUnsent(reply.others || []);
-    if (chose) return;
-    chose = true;
-    if (!own && !$("editor").value.trim() && unsent.some(function (o) { return !o.held; })) showTab("unsent");
+    setUnsent(others);
+    if (step.unsent) showTab("unsent");
   }
 
   // Keeps the stored copy as its own unsent prompt before the editor's text
@@ -440,39 +411,39 @@
   // after the park sends whatever the editor holds by then.
   function parkThenSave() {
     parking = true;
-    storeCall("park").then(function (reply) {
-      if (!reply.ok) { parkFailed(); return; }
+    api("/drafts/park", {}).then(function (reply) {
+      if (!reply.ok) { parkFailed(reply.reason || reply.error); return; }
       parking = false;
       if (reply.others) setUnsent(reply.others);
       saveDraft();
-    }, parkFailed);
+    }, function () { parkFailed(""); });
   }
 
-  function parkFailed() {
-    showError(COPY.saveRefused, {
+  function parkFailed(reason) {
+    if (done) return;
+    showError(COPY.saveRefused.replace("{reason}", reason || "no answer"), {
       label: COPY.tryAgain,
       run: function () { $("error").hidden = true; parkThenSave(); }
     });
   }
 
-  function applyChanged(msg) {
-    if ("own" in msg) {
-      var editor = $("editor");
-      // Blank text is stored as "": a whitespace-only editor is confirmed blank.
-      var current = editor.value.trim() ? editor.value : "";
-      var text = msg.own ? msg.own.text : "";
-      if (current === saved) {
-        // Only a real change touches the editor, so the caret stays put.
-        if (text !== current) {
-          editor.value = text;
-          editor.selectionStart = editor.selectionEnd = text.length;
-          refresh();
-          if (!$("preview").hidden) renderMarkdown($("preview"), text);
-        }
-        saved = text;
-      }
-    }
-    if (msg.others) setUnsent(msg.others);
+  // Another tab on this URL saved a text. This one follows unless it has an
+  // unsaved change of its own, and only a real change moves the caret. The
+  // message can arrive after the reply to a newer save of this tab: the number
+  // says so, and an older text must never undo a newer one.
+  function onMirror(text, seq) {
+    if (done || !ready || parking || moving) return;
+    if (seq <= seen) return;
+    seen = seq;
+    var editor = $("editor");
+    var current = editor.value.trim() ? editor.value : "";
+    var show = mirrorText(editor.value, saved, text);
+    if (current === saved) saved = text;
+    if (show === null) return;
+    editor.value = show;
+    editor.selectionStart = editor.selectionEnd = show.length;
+    refresh();
+    if (!$("preview").hidden) renderMarkdown($("preview"), show);
   }
 
   function setUnsent(list) {
@@ -576,110 +547,127 @@
   }
 
   // Asked fresh whenever the list is looked at: on the Unsent tab and on focus.
+  // Only the rows change here. The text being written is never touched.
   function refreshUnsent() {
-    if (store.state !== "ready" || parking || moving) return;
-    storeCall("list").then(function (reply) {
-      if (reply.ok && !parking && !moving) applyChanged({ own: reply.own, others: reply.others });
+    if (!cfg.drafts || !ready || done || parking || moving) return;
+    api("/drafts").then(function (reply) {
+      if (reply.ok && !done && !parking && !moving) setUnsent(reply.others || []);
     }, function () {});
   }
 
-  // Loads a row into the editor. The store parks the current own entry first,
-  // so it must have the editor's text: wait for a save round when it does not.
-  // A blank editor's save goes first too, so deleted text is not parked.
   function takeDraft(id) {
-    if (done || busy || store.state !== "ready" || parking || moving) return;
+    // Loads a row into the editor. The process parks its current own file first,
+    // so that file must hold the editor's text: the saves settle before the take.
+    if (done || busy || !ready || parking || moving) return;
     var editor = $("editor");
-    if (editor.value !== saved) {
-      saveDraft().then(function (reply) {
-        if (!reply || !reply.ok) return;
-        var text = editor.value;
-        if ((text.trim() ? text : "") === saved) take(); else takeDraft(id);
-      });
-      return;
+    saver.idle().then(function () { settle(1); });
+
+    function stored() { return editor.value.trim() ? editor.value : ""; }
+
+    function settle(tries) {
+      if (done || busy || parking || moving) return;
+      if (stored() === saved) { take(); return; }
+      if (tries === 0 || refused || gone) return; // the text could not be saved: leave it where it is
+      saver.push(editor.value);
+      saver.idle().then(function () { settle(tries - 1); });
     }
-    take();
 
     function take() {
-      if (done || busy || store.state !== "ready" || parking || moving) return;
       moving = true;
       editor.readOnly = true;
-      storeCall("take", { from: id }).then(function (reply) {
+      api("/drafts/take", { from: id, tab: tabId }).then(function (reply) {
         moving = false;
         editor.readOnly = false;
+        if (done) return;
         if (reply.ok) {
-          editor.value = reply.entry.text;
-          saved = reply.entry.text;
-          refresh();
-          setUnsent(reply.others || []);
-          showTab("write");
+          if (reply.seq > seen) seen = reply.seq;
+          show(reply.own.text, reply.others || []);
         } else if (Array.isArray(reply.others)) {
           setUnsent(reply.others);
         }
       }, resync);
     }
 
-    // The take timed out but the store may still have done it. Saves stay
-    // blocked until the editor shows what the store really holds.
+    function show(text, others) {
+      editor.value = text;
+      saved = text;
+      refresh();
+      setUnsent(others);
+      showTab("write");
+    }
+
+    // The take got no answer, so it may or may not have happened. Typing is
+    // possible again at once; saving and sending wait until the process says
+    // what it holds now, because a save could overwrite the text just moved in.
     function resync() {
-      storeCall("list").then(function (reply) {
-        if (!reply.ok) throw new Error("list refused");
-        applyChanged({ own: reply.own, others: reply.others });
+      editor.readOnly = false;
+      if (done) return;
+      api("/drafts").then(function (reply) {
+        if (done) return;
+        if (!reply.ok) { setTimeout(resync, RETRY_MS); return; }
         moving = false;
-        editor.readOnly = false;
-      }).catch(function () {
-        // State "down" blocks saves; a reconnect goes through applyOpen.
-        moving = false;
-        editor.readOnly = false;
-        showStoreDown();
+        var held = reply.own ? reply.own.text : "";
+        if (held === saved) {
+          setUnsent(reply.others || []); // nothing moved
+          saveDraft();
+        } else if (stored() === saved) {
+          show(held, reply.others || []); // it did move, and nothing was typed since
+        } else {
+          applyFirst(reply); // it moved and there is new typing: keep both
+        }
+      }, function () {
+        if (!done) setTimeout(resync, RETRY_MS);
       });
     }
   }
 
   function removeDrafts(ids) {
-    storeCall("remove", { ids: ids }).then(function (reply) {
+    api("/drafts/remove", { ids: ids }).then(function (reply) {
       if (Array.isArray(reply.others)) setUnsent(reply.others);
     }, function () {});
   }
 
   function deleteDraft(id) {
-    if (store.state !== "ready" || !confirm(COPY.confirmDelete)) return;
+    if (!ready || done || !confirm(COPY.confirmDelete)) return;
     removeDrafts([id]);
   }
 
   function deleteAllDrafts() {
     var ids = unsent.filter(function (o) { return !o.held; }).map(function (o) { return o.id; });
-    if (!ids.length || store.state !== "ready") return;
+    if (!ids.length || !ready || done) return;
     var question = ids.length === 1 ? COPY.confirmDelete : COPY.confirmDeleteAll.replace("{n}", String(ids.length));
     if (!confirm(question)) return;
     removeDrafts(ids);
   }
 
-  function onStoreMessage(e) {
-    if (!frame || e.source !== frame.contentWindow || e.origin !== storeOrigin()) return;
-    var msg = e.data;
-    if (!msg || typeof msg !== "object" || msg.bp !== "store") return;
-    if (msg.type === "ready") {
-      if (onReady) onReady(msg);
-    } else if (msg.type === "reply") {
-      var call = calls[msg.seq];
-      if (!call) return;
-      delete calls[msg.seq];
-      clearTimeout(call.timer);
-      call.resolve(msg);
-    } else if (msg.type === "changed" && store.state === "ready") {
-      applyChanged(msg);
-    }
+  // A stream to the process that stays open as long as this tab does. While it
+  // is open the prompt counts as open in a tab, and it carries what another tab
+  // on this URL saves. The browser opens it again by itself when it breaks.
+  function connectPresence() {
+    if (events) events.close();
+    events = new EventSource("/presence?k=" + encodeURIComponent(cfg.token) + "&tab=" + tabId);
+    events.onopen = function () { reachable(); loadFirst(); };
+    events.onmessage = function (e) {
+      var msg;
+      try { msg = JSON.parse(e.data); } catch (err) { return; }
+      if (msg && typeof msg.own === "string" && typeof msg.seq === "number") onMirror(msg.own, msg.seq);
+    };
+    events.onerror = function () {
+      // Ask whether the process is still there; the call itself reports when it is not.
+      if (!done && !gone) api("/drafts").then(function () {}, function () {});
+    };
   }
 
   var cancelledKept = false;
 
   function kept() {
-    return cfg.mode === "write" && store.state === "ready" && !refused && !parking && !moving &&
+    return cfg.mode === "write" && cfg.drafts && ready && !refused && !gone && !parking && !moving &&
       $("editor").value.trim() !== "" && $("editor").value === saved;
   }
 
   function finish(kind) {
     done = true;
+    if (events) events.close();
     $("idle-title").textContent = kind === "sent" ? COPY.sentTitle : COPY.cancelledTitle;
     $("idle-text").textContent = kind === "sent" ? COPY.sentText : (cancelledKept ? COPY.cancelledKeptText : COPY.cancelledText);
     if (kind !== "sent") {
@@ -703,10 +691,11 @@
         throw new Error("Couldn't send (HTTP " + res.status + (data.error ? ": " + data.error : "") + "). Your text is still here. Try again.");
       });
     }, function () {
-      throw new Error(kept() ? COPY.unreachableSaved : "Couldn't reach the Beautiful Prompter process. It may have exited. Copy your text before closing this tab.");
+      throw new Error(goneText());
     });
   }
 
+  // The process removes the stored prompt itself when it accepts the answer.
   function send() {
     if (done || busy || moving || $("send").disabled) return;
     if (!confirm(COPY.confirmSend)) return;
@@ -714,13 +703,7 @@
     $("error").hidden = true;
     $("send").textContent = "Sending...";
     refresh();
-    var text = source().value;
-    post("/answer", { text: text }).then(function () {
-      sentText = text;
-      if (cfg.mode === "write") {
-        if (!parking) storeCall("save", { text: "", origin: cfg.context || {} }).catch(function () {});
-        storeCall("release").catch(function () {});
-      }
+    post("/answer", { text: source().value }).then(function () {
       finish("sent");
     }, function (err) {
       busy = false;
@@ -730,6 +713,8 @@
     });
   }
 
+  // The stored prompt stays. The last keystrokes are saved first: once the
+  // process has the cancel it accepts nothing more.
   function cancel(event) {
     if (event) event.preventDefault();
     if (done || busy || moving) return;
@@ -737,8 +722,9 @@
     if (!confirm(keep ? COPY.confirmCancelKeep : COPY.confirmCancel)) return;
     busy = true;
     refresh();
-    post("/cancel", {}).then(function () {
-      if (cfg.mode === "write") storeCall("release").catch(function () {});
+    saver.idle().then(function () {
+      return post("/cancel", {});
+    }).then(function () {
       cancelledKept = keep;
       finish("cancelled");
     }, function (err) {
@@ -823,21 +809,22 @@
       $("tab-preview").addEventListener("click", function () { showTab("preview"); });
       $("tab-unsent").addEventListener("click", function () { showTab("unsent"); });
       $("unsent-intro").textContent = COPY.unsentIntro;
+      $("unsent-new").textContent = COPY.newPrompt;
+      $("unsent-new").addEventListener("click", function () { showTab("write"); });
       $("unsent-clear").textContent = COPY.deleteAll;
       $("unsent-clear").addEventListener("click", deleteAllDrafts);
-      if (!cfg.store_key) {
-        showError(COPY.noKey.replace("{path}", cfg.store_key_path));
+      if (!cfg.drafts) {
+        showError(COPY.noFolder.replace("{dir}", cfg.drafts_dir));
       } else {
-        window.addEventListener("message", onStoreMessage);
         window.addEventListener("focus", refreshUnsent);
-        // The store page lets go of the draft on pagehide, also when this page
-        // goes into the back/forward cache: take it again on the way back.
+        // A page brought back from the back/forward cache lost its stream.
         window.addEventListener("pageshow", function (e) {
-          if (!e.persisted || done || store.state !== "ready") return;
-          store.state = "loading";
-          storeCall("open", { id: cfg.draft_id }).then(applyOpen, showStoreDown);
+          if (!e.persisted || done) return;
+          if (!events || events.readyState === 2) connectPresence();
+          refreshUnsent();
         });
-        connectStore(0);
+        connectPresence();
+        loadFirst();
       }
     } else {
       $("pill").textContent = cfg.file_name;

@@ -91,10 +91,13 @@ class _Handler(BaseHTTPRequestHandler):
                 status, reply = HTTPStatus.BAD_REQUEST, {"ok": False, "error": "text must be a string"}
             else:
                 status, reply = HTTPStatus.OK, self._drafts_op(drafts, path, body)
-                if path == "/draft" and reply["ok"]:
+                if reply["ok"] and path in ("/draft", "/drafts/take"):
+                    # The own text changed. The other tabs on this URL get it, with
+                    # a number: the reply and the stream are two connections, so a
+                    # page needs the number to tell which of two texts is newer.
+                    text = body["text"] if path == "/draft" else reply["own"]["text"]
                     tab = body.get("tab")
-                    text = body["text"]
-                    self.server.mirror(text if text.strip() else "", tab if isinstance(tab, str) else None)
+                    reply["seq"] = self.server.mirror(text if text.strip() else "", tab if isinstance(tab, str) else None)
         self._send_json(status, reply)
 
     def _presence(self, tab: str | None) -> None:
@@ -127,10 +130,10 @@ class _Handler(BaseHTTPRequestHandler):
                 wrote = False
                 while True:
                     try:
-                        text = events.get_nowait()
+                        seq, text = events.get_nowait()
                     except queue.Empty:
                         break
-                    self.wfile.write(b"data: " + json.dumps({"own": text}).encode("ascii") + b"\n\n")
+                    self.wfile.write(b"data: " + json.dumps({"own": text, "seq": seq}).encode("ascii") + b"\n\n")
                     wrote = True
                 if not wrote and time.monotonic() - last >= PRESENCE_PING:
                     self.wfile.write(b": ping\n\n")
@@ -247,6 +250,7 @@ class _Server(NoLookupHTTPServer):
         self._presence_lock = threading.Lock()
         self._presence: dict[int, tuple[str | None, queue.Queue]] = {}
         self._presence_seq = 0
+        self._changes = 0  # how many times the own text changed through this server
 
     def join(self, tab: str | None) -> tuple[int, queue.Queue] | None:
         """Register one open tab; the first one makes the prompt held. None once closing."""
@@ -267,12 +271,14 @@ class _Server(NoLookupHTTPServer):
             if not self._presence and self.drafts is not None:
                 self.drafts.release()
 
-    def mirror(self, text: str, tab: str | None) -> None:
-        """Hand a saved text to every open tab except the one that saved it."""
+    def mirror(self, text: str, tab: str | None) -> int:
+        """Number a change of the own text and hand it to every open tab but the one that made it."""
         with self._presence_lock:
+            self._changes += 1
             for other, events in self._presence.values():
                 if tab is None or other != tab:
-                    events.put(text)
+                    events.put((self._changes, text))
+            return self._changes
 
     def resolve(self, outcome: Outcome) -> bool:
         """Record the outcome if none is recorded yet. First caller wins.

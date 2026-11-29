@@ -191,12 +191,12 @@ def get_json(srv, path):
 
 def test_save_then_list_round_trip(dsrv, tmp_path):
     assert get_json(dsrv, "/drafts?k=tok-123") == (200, {"ok": True, "own": None, "others": []})
-    assert post(dsrv, "/draft", {"k": "tok-123", "text": "# Hi"}) == (200, {"ok": True})
+    assert post(dsrv, "/draft", {"k": "tok-123", "text": "# Hi"}) == (200, {"ok": True, "seq": 1})
     status, body = get_json(dsrv, "/drafts?k=tok-123")
     assert status == 200 and body["own"]["text"] == "# Hi" and body["others"] == []
     peer = Drafts(tmp_path, "own-bbbbbbbb", ORIGIN)
     assert [o["title"] for o in peer.others()] == ["Hi"]
-    assert post(dsrv, "/draft", {"k": "tok-123", "text": "  "}) == (200, {"ok": True})
+    assert post(dsrv, "/draft", {"k": "tok-123", "text": "  "}) == (200, {"ok": True, "seq": 2})
     assert get_json(dsrv, "/drafts?k=tok-123")[1]["own"] is None
 
 
@@ -282,7 +282,7 @@ def test_a_failed_save_is_reported_and_the_server_keeps_working(dsrv, tmp_path):
         assert (status, body["ok"], body["error"]) == (200, False, "io") and body["reason"]
     finally:
         os.chmod(tmp_path, 0o700)
-    assert post(dsrv, "/draft", {"k": "tok-123", "text": "x"}) == (200, {"ok": True})
+    assert post(dsrv, "/draft", {"k": "tok-123", "text": "x"}) == (200, {"ok": True, "seq": 1})  # a failed save takes no number
     assert post(dsrv, "/answer", {"k": "tok-123", "text": "x"})[0] == 200
 
 
@@ -351,13 +351,40 @@ def test_a_save_reaches_the_other_tabs_on_the_same_url(dsrv):
         post(dsrv, "/draft", {"k": "tok-123", "text": "héllo\nline", "tab": "a"})
         assert two.read_until(b"}\n\n")                             # one whole event has arrived
         event = two.buf.split(b"data: ", 1)[1].split(b"\n\n", 1)[0]
-        assert json.loads(event.decode("utf-8")) == {"own": "héllo\nline"}
+        assert json.loads(event.decode("utf-8")) == {"own": "héllo\nline", "seq": 1}
         assert not one.read_until(b"data: ", timeout=0.6)           # never echoed to the sender
         post(dsrv, "/draft", {"k": "tok-123", "text": "  ", "tab": "b"})
-        assert one.read_until(b'data: {"own": ""}')                 # blank is mirrored as empty
+        assert one.read_until(b'data: {"own": "", "seq": 2}')       # blank is mirrored as empty
     finally:
         one.close()
         two.close()
+
+
+def test_a_take_reaches_the_other_tabs_on_the_same_url(dsrv, tmp_path):
+    # Without it the other tab keeps showing the parked text, and its next key
+    # would save that over the text just moved in.
+    Drafts(tmp_path, "row-11111111", ORIGIN).save("row text")
+    one, two = Stream(dsrv, "a"), Stream(dsrv, "b")
+    try:
+        assert one.read_until(b": open") and two.read_until(b": open")
+        status, body = post(dsrv, "/drafts/take", {"k": "tok-123", "from": "row-11111111", "tab": "a"})
+        assert (status, body["ok"], body["seq"]) == (200, True, 1)
+        assert two.read_until(b'data: {"own": "row text", "seq": 1}\n\n')
+        assert not one.read_until(b"data: ", timeout=0.6)
+    finally:
+        one.close()
+        two.close()
+
+
+def test_every_change_of_the_own_text_gets_the_next_number(dsrv, tmp_path):
+    # The page uses the numbers to drop a mirrored text that is older than its own save.
+    Drafts(tmp_path, "row-11111111", ORIGIN).save("row text")
+    assert post(dsrv, "/draft", {"k": "tok-123", "text": "a"})[1]["seq"] == 1
+    assert post(dsrv, "/drafts/take", {"k": "tok-123", "from": "row-11111111"})[1]["seq"] == 2
+    assert post(dsrv, "/draft", {"k": "tok-123", "text": "b"})[1]["seq"] == 3
+    refused = post(dsrv, "/drafts/take", {"k": "tok-123", "from": "nope-0000000"})[1]
+    assert refused["ok"] is False and "seq" not in refused
+    assert post(dsrv, "/draft", {"k": "tok-123", "text": "c"})[1]["seq"] == 4
 
 
 def test_presence_needs_the_token_and_drafts(dsrv, srv):
