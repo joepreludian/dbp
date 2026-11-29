@@ -175,3 +175,181 @@ def test_half_a_surrogate_pair_is_saved_and_listed(tmp_path):
     assert d.own()["text"] == "a\ud83d"
     row = make(tmp_path, "peer-0000000").others()[0]
     assert (row["title"], row["size"]) == ("a\ud83d", 2)
+
+
+import time
+
+import bp.drafts as drafts_mod
+
+
+def mark(folder, draft_id, age=0.0):
+    path = folder / f"{draft_id}.open"
+    path.touch()
+    stamp = time.time() - age
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def texts_in(folder):
+    return sorted(json.loads(p.read_text())["text"] for p in folder.glob("*.json"))
+
+
+def test_a_marker_holds_for_ten_seconds(tmp_path):
+    d = make(tmp_path)
+    assert d.is_held("row-11111111") is False
+    mark(tmp_path, "row-11111111", age=9)
+    assert d.is_held("row-11111111") is True
+    mark(tmp_path, "row-11111111", age=11)
+    assert d.is_held("row-11111111") is False
+    mark(tmp_path, "row-11111111", age=-30)          # a clock that jumped: still live
+    assert d.is_held("row-11111111") is True
+    assert d.is_held("../x") is False and d.is_held(5) is False
+
+
+def test_others_marks_held_rows(tmp_path):
+    put(tmp_path, "row-11111111", "a", 2)
+    put(tmp_path, "row-22222222", "b", 1)
+    mark(tmp_path, "row-22222222")
+    assert [(o["id"], o["held"]) for o in make(tmp_path).others()] == [("row-11111111", False), ("row-22222222", True)]
+
+
+def test_hold_creates_the_marker_and_release_removes_it(tmp_path):
+    d = make(tmp_path)
+    d.hold()
+    d.hold()
+    assert (tmp_path / f"{OWN}.open").exists() and make(tmp_path, "peer-0000000").is_held(OWN)
+    d.release()
+    d.release()
+    assert not (tmp_path / f"{OWN}.open").exists()
+    d.hold()
+    d.close()
+    assert not (tmp_path / f"{OWN}.open").exists()
+
+
+def test_hold_keeps_the_marker_fresh(tmp_path, monkeypatch):
+    monkeypatch.setattr(drafts_mod, "BEAT_SECONDS", 0.05)
+    d = make(tmp_path)
+    d.hold()
+    try:
+        path = mark(tmp_path, OWN, age=60)
+        deadline = time.time() + 2
+        while time.time() < deadline and time.time() - path.stat().st_mtime > 5:
+            time.sleep(0.02)
+        assert time.time() - path.stat().st_mtime < 5
+    finally:
+        d.release()
+
+
+def test_take_moves_the_row_into_the_own_slot(tmp_path):
+    put(tmp_path, "row-11111111", "row text", 1234, origin={"host": "old"})
+    d = make(tmp_path)
+    assert d.take("row-11111111") == {"text": "row text", "updated": 1234}
+    assert d.own() == {"text": "row text", "updated": 1234} and d.others() == []
+    assert json.loads((tmp_path / f"{OWN}.json").read_text())["origin"] == {"host": "old"}
+    assert [p.name for p in tmp_path.iterdir()] == [f"{OWN}.json"]
+
+
+def test_take_parks_the_own_text_first(tmp_path):
+    put(tmp_path, "row-11111111", "row text", 1234)
+    d = make(tmp_path)
+    d.save("mine")
+    d.take("row-11111111")
+    rows = d.others()
+    assert d.own()["text"] == "row text"
+    assert [o["title"] for o in rows] == ["mine"] and rows[0]["id"] not in (OWN, "row-11111111")
+
+
+def test_take_refuses_a_held_row(tmp_path):
+    put(tmp_path, "row-11111111", "row text", 1234)
+    mark(tmp_path, "row-11111111")
+    d = make(tmp_path)
+    d.save("mine")
+    with pytest.raises(DraftError) as err:
+        d.take("row-11111111")
+    assert err.value.code == "held" and texts_in(tmp_path) == ["mine", "row text"] and d.own()["text"] == "mine"
+
+
+@pytest.mark.parametrize("bad", ["row-99999999", "../x", "", "a" * 300, OWN, 5, None, "row-bbbbbbbb"])
+def test_take_of_a_missing_or_bad_id_is_gone(tmp_path, bad):
+    outside = tmp_path / "x.json"
+    outside.write_text('{"v": 1, "text": "outside", "updated": 1}')
+    folder = tmp_path / "drafts"
+    folder.mkdir()
+    (folder / "row-bbbbbbbb.json").write_text("[]")          # junk is not a row
+    d = make(folder)
+    d.save("mine")
+    with pytest.raises(DraftError) as err:
+        d.take(bad)
+    assert err.value.code == "gone" and d.own()["text"] == "mine" and d.others() == []
+    assert outside.exists() and (folder / "row-bbbbbbbb.json").read_text() == "[]"
+
+
+def test_two_takers_one_wins_and_no_text_is_lost(tmp_path):
+    put(tmp_path, "row-11111111", "row text", 1234)
+    a, b = make(tmp_path, "own-aaaaaaaa"), make(tmp_path, "own-bbbbbbbb")
+    a.save("a text")
+    b.save("b text")
+    gate, results = threading.Barrier(2), {}
+
+    def go(name, d):
+        gate.wait()
+        try:
+            d.take("row-11111111")
+            results[name] = "ok"
+        except DraftError as exc:
+            results[name] = exc.code
+    threads = [threading.Thread(target=go, args=("a", a)), threading.Thread(target=go, args=("b", b))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(results.values()) == ["gone", "ok"]
+    assert texts_in(tmp_path) == ["a text", "b text", "row text"]
+    loser = a if results["a"] == "gone" else b
+    assert loser.own()["text"] in ("a text", "b text")       # the loser's own slot is untouched
+
+
+def test_park_moves_the_own_file_to_a_new_id(tmp_path):
+    d = make(tmp_path)
+    assert d.park() is None
+    d.save("mine")
+    parked = d.park()
+    assert parked not in (None, OWN) and d.own() is None
+    assert [(o["id"], o["title"]) for o in d.others()] == [(parked, "mine")]
+
+
+def test_remove_skips_own_held_and_unknown(tmp_path):
+    outside = tmp_path / "keep.json"
+    outside.write_text("{}")
+    folder = tmp_path / "drafts"
+    folder.mkdir()
+    d = make(folder)
+    d.save("mine")
+    put(folder, "row-11111111", "a", 1)
+    put(folder, "row-22222222", "b", 2)
+    mark(folder, "row-22222222")
+    asked = ["row-11111111", "row-11111111", "row-22222222", OWN, "row-99999999", "../keep", "", 5, None]
+    assert d.remove(asked) == ["row-11111111"]
+    assert texts_in(folder) == ["b", "mine"] and outside.exists()
+    assert d.remove("row-22222222") == [] and d.remove(None) == []      # not a list: nothing
+
+
+def test_discard_removes_only_the_own_file(tmp_path):
+    d = make(tmp_path)
+    d.discard()                                                         # nothing there: no error
+    d.save("mine")
+    put(tmp_path, "row-11111111", "a", 1)
+    d.discard()
+    assert texts_in(tmp_path) == ["a"]
+
+
+def test_a_stale_marker_goes_with_its_row(tmp_path):
+    # A killed process leaves its marker behind; it must not pile up in the folder.
+    put(tmp_path, "row-11111111", "a", 1)
+    put(tmp_path, "row-22222222", "b", 2)
+    mark(tmp_path, "row-11111111", age=60)
+    mark(tmp_path, "row-22222222", age=60)
+    d = make(tmp_path)
+    d.take("row-11111111")
+    assert d.remove(["row-22222222"]) == ["row-22222222"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [f"{OWN}.json"]
