@@ -12,7 +12,8 @@ SHOW = {
 }
 IDS = ["editor", "preview", "answer", "send", "cancel", "theme-toggle", "count", "error", "idle", "document",
        "context", "tab-write", "tab-preview", "version", "idle-version",
-       "tab-unsent", "unsent", "unsent-count", "unsent-clear", "unsent-list", "unsent-new"]
+       "tab-unsent", "unsent", "unsent-count", "unsent-clear", "unsent-list", "unsent-new",
+       "tab-doc-preview", "tab-doc-raw", "raw", "copy-raw", "download", "doc-path"]
 
 
 def test_embed_json_escapes_script_close():
@@ -73,7 +74,7 @@ def test_hidden_attribute_beats_tailwind_display_classes():
 def test_listeners_attach_before_any_markdown_render():
     html = render_page(SHOW)
     script = html[html.rindex("<script>"):]
-    assert script.index('addEventListener("click", send)') < script.index("renderMarkdown(doc")
+    assert script.index('addEventListener("click", send)') < script.index('renderMarkdown($("document")')
 
 
 def test_missing_marked_is_reported_not_fatal():
@@ -96,7 +97,9 @@ def test_answer_box_is_resizable():
 
 
 def test_meta_uses_file_path():
-    assert "cfg.file_path" in render_page(SHOW)
+    html = render_page(SHOW)
+    assert 'id="doc-path"' in _show_section(html)
+    assert "cfg.file_path" in html[html.rindex("<script>"):]
 
 
 def test_single_busy_flag_gates_send_and_cancel():
@@ -341,3 +344,20 @@ def test_new_prompt_goes_to_the_editor():
     panel = html[html.index('id="unsent" hidden'):html.index('id="unsent-list"')]
     assert panel.index('id="unsent-new"') < panel.index('id="unsent-clear"')
     assert '$("unsent-new").addEventListener("click", function () { showTab("write"); });' in _script(html)
+
+
+def test_show_box_has_strip_path_and_panels_in_order():
+    section = _show_section(render_page(SHOW))
+    order = ['id="tab-doc-preview"', 'id="tab-doc-raw"', 'id="copy-raw"', 'id="download"',
+             'id="doc-path"', 'id="document"', 'id="raw"']
+    positions = [section.index(i) for i in order]
+    assert positions == sorted(positions)
+    raw_tag = section[section.rindex("<textarea", 0, section.index('id="raw"')):]
+    raw_tag = raw_tag[:raw_tag.index(">")]
+    assert "readonly" in raw_tag and " hidden" in raw_tag
+
+
+def test_show_document_survives_the_embed_byte_for_byte():
+    doc = "\ufeff# Title\r\n\r\n</script><!-- \u00e9 \U0001f642\r\nlast"
+    html = render_page(dict(SHOW, document=doc))
+    assert json.loads(_config_block(html))["document"] == doc

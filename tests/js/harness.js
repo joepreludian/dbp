@@ -92,12 +92,17 @@ function makeElement(document, tag, id) {
     click() {
       if (!node.disabled) node.fire("click");
     },
+    select() {
+      node.selected = true;
+    },
   };
   return node;
 }
 
 // The page as a browser tab would run it. options: config (merged over a write
-// run that saves), fetch(url, init) (required), confirm (default: yes).
+// run that saves), fetch(url, init) (required), confirm (default: yes),
+// clipboard (an object with writeText; default a recorder, undefined for none),
+// secure (window.isSecureContext, default true), execCommand (default: fails).
 function loadPage(options = {}) {
   const html = fs.readFileSync(PAGE_HTML, "utf8");
   const lib = html.match(/<script id="bp-lib">([\s\S]*?)<\/script>/)[1];
@@ -132,7 +137,34 @@ function loadPage(options = {}) {
   }
   elements.get("bp-config").textContent = JSON.stringify(config);
 
-  const page = { streams: [], timers: [], confirms: [], answer: options.confirm !== false };
+  const page = {
+    streams: [], timers: [], confirms: [], answer: options.confirm !== false,
+    clipboard: [], blobs: [], downloads: [], revoked: [],
+  };
+  const clipboard = "clipboard" in options ? options.clipboard : {
+    writeText(text) {
+      page.clipboard.push(text);
+      return Promise.resolve();
+    },
+  };
+  document.execCommand = options.execCommand || (() => false);
+  document.body = makeElement(document, "body");
+  document.body.removeChild = (child) => {
+    document.body.children = document.body.children.filter((kid) => kid !== child);
+  };
+  // A download link records what it would save when it is clicked.
+  document.createElement = (tag) => {
+    const node = makeElement(document, tag);
+    if (node.tagName === "A") {
+      node.click = () => page.downloads.push({ href: node.href, download: node.download });
+    }
+    return node;
+  };
+  class Blob {
+    constructor(parts, init) {
+      page.blobs.push({ parts: Array.from(parts), type: init && init.type });
+    }
+  }
 
   class EventSource {
     constructor(url) {
@@ -148,6 +180,13 @@ function loadPage(options = {}) {
   const sandbox = {
     document,
     EventSource,
+    Blob,
+    navigator: clipboard === undefined ? {} : { clipboard },
+    isSecureContext: options.secure !== false,
+    URL: {
+      createObjectURL: () => "blob:" + page.blobs.length,
+      revokeObjectURL: (url) => page.revoked.push(url),
+    },
     marked: { parse: (text) => text },
     fetch: (url, init) => options.fetch(url, init),
     confirm(question) {

@@ -86,8 +86,26 @@
     </section>
 
     <section id="show" hidden class="h-full flex flex-col items-center gap-3 px-4 pt-4">
-      <div class="w-full max-w-3xl flex-1 min-h-0 overflow-y-auto rounded-lg border border-paper-border bg-paper-surface dark:border-ink-border dark:bg-ink-surface">
-        <article id="document" class="prose prose-sm md:prose-base max-w-none px-6 py-6 dark:prose-invert"></article>
+      <div class="w-full max-w-3xl flex-1 min-h-0 flex flex-col rounded-lg border border-paper-border bg-paper-surface dark:border-ink-border dark:bg-ink-surface">
+        <div class="flex items-end gap-5 px-5 pt-2 text-sm border-b border-paper-border dark:border-ink-border">
+          <div role="tablist" class="flex gap-5">
+            <button id="tab-doc-preview" type="button" role="tab" aria-selected="true"
+                    class="pb-2 -mb-px border-b-2 border-paper-ink font-semibold dark:border-ink-text">Preview</button>
+            <button id="tab-doc-raw" type="button" role="tab" aria-selected="false"
+                    class="pb-2 -mb-px border-b-2 border-transparent text-paper-muted hover:text-paper-ink dark:text-ink-muted dark:hover:text-ink-text">Raw</button>
+          </div>
+          <span class="flex-1"></span>
+          <button id="copy-raw" type="button"
+                  class="pb-2 text-xs text-paper-muted underline underline-offset-2 hover:text-paper-ink dark:text-ink-muted dark:hover:text-ink-text">Copy raw</button>
+          <button id="download" type="button"
+                  class="pb-2 text-xs text-paper-muted underline underline-offset-2 hover:text-paper-ink dark:text-ink-muted dark:hover:text-ink-text">Download</button>
+        </div>
+        <p id="doc-path" class="truncate px-6 pt-3 text-xs text-paper-muted dark:text-ink-muted"></p>
+        <div id="doc-preview" class="flex-1 min-h-0 overflow-y-auto">
+          <article id="document" class="prose prose-sm md:prose-base max-w-none px-6 pt-3 pb-6 dark:prose-invert"></article>
+        </div>
+        <textarea id="raw" readonly hidden spellcheck="false" aria-label="The file's raw text"
+                  class="flex-1 min-h-0 w-full px-6 pt-3 pb-6 font-mono text-[13.5px] leading-relaxed bg-transparent focus:outline-none"></textarea>
       </div>
       <div class="w-full max-w-3xl rounded-t-lg border border-b-0 border-paper-border bg-paper-surface px-5 pt-3 pb-4 dark:border-ink-border dark:bg-ink-surface">
         <label for="answer" class="block text-xs mb-1.5 text-paper-muted dark:text-ink-muted">Your answer</label>
@@ -247,7 +265,10 @@
     heldElsewhere: "Open in another tab",
     confirmDelete: "Delete this unsent prompt? It can't be recovered.",
     confirmDeleteAll: "Delete all {n} unsent prompts? They can't be recovered.",
-    deleteLabel: "Delete this unsent prompt"
+    deleteLabel: "Delete this unsent prompt",
+    copyRaw: "Copy raw",
+    copied: "Copied",
+    copyFailed: "Couldn't copy. The text is selected: press Cmd/Ctrl+C."
   };
 
   var cfg = JSON.parse(document.getElementById("bp-config").textContent);
@@ -794,6 +815,68 @@
     if (name === "unsent") refreshUnsent();
   }
 
+  // --- the show page's own tools: nothing here talks to the bp process ---
+
+  var COPIED_MS = 1500;
+  var DOC_PANELS = { preview: "doc-preview", raw: "raw" };
+
+  function showDocTab(name) {
+    for (var tab in DOC_PANELS) {
+      var on = tab === name;
+      $(DOC_PANELS[tab]).hidden = !on;
+      $("tab-doc-" + tab).className = on ? TAB_ON : TAB_OFF;
+      $("tab-doc-" + tab).setAttribute("aria-selected", String(on));
+    }
+  }
+
+  // The second way to copy: a selected text box off screen and the old copy command.
+  function copyBySelection(text) {
+    var box = document.createElement("textarea");
+    box.value = text;
+    box.setAttribute("readonly", "");
+    box.style = "position:fixed;top:0;left:-9999px;opacity:0";
+    document.body.appendChild(box);
+    var ok = false;
+    try {
+      box.select();
+      ok = document.execCommand("copy") === true;
+    } catch (e) {
+      ok = false;
+    }
+    document.body.removeChild(box);
+    return ok;
+  }
+
+  function copyRaw() {
+    var text = cfg.document;
+    var clip = typeof navigator !== "undefined" && navigator.clipboard;
+    var first = window.isSecureContext && clip && clip.writeText
+      ? Promise.resolve().then(function () { return clip.writeText(text); }).then(function () { return true; }, function () { return false; })
+      : Promise.resolve(false);
+    return first.then(function (ok) {
+      if (!ok) ok = copyBySelection(text);
+      if (ok) {
+        $("copy-raw").textContent = COPY.copied;
+        setTimeout(function () { $("copy-raw").textContent = COPY.copyRaw; }, COPIED_MS);
+        return;
+      }
+      showDocTab("raw");
+      $("raw").focus();
+      $("raw").select();
+      showError(COPY.copyFailed);
+    });
+  }
+
+  function downloadRaw() {
+    var type = cfg.is_markdown ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8";
+    var url = URL.createObjectURL(new Blob([cfg.document], { type: type }));
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = cfg.file_name;
+    link.click();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 0);
+  }
+
   function renderContext() {
     var ctx = cfg.context || {};
     var el = $("context");
@@ -869,20 +952,23 @@
     } else {
       $("pill").textContent = cfg.file_name;
       $("show").hidden = false;
-      var doc = $("document");
+      $("doc-path").textContent = cfg.file_path + " (" + cfg.file_size + " bytes)";
+      $("doc-path").title = cfg.file_path;
+      $("raw").value = cfg.document;
+      $("copy-raw").textContent = COPY.copyRaw;
       if (cfg.is_markdown) {
-        renderMarkdown(doc, cfg.document);
+        renderMarkdown($("document"), cfg.document);
+        showDocTab("preview");
+        $("tab-doc-preview").addEventListener("click", function () { showDocTab("preview"); });
+        $("tab-doc-raw").addEventListener("click", function () { showDocTab("raw"); });
       } else {
-        var pre = document.createElement("pre");
-        var code = document.createElement("code");
-        code.textContent = cfg.document;
-        pre.appendChild(code);
-        doc.appendChild(pre);
+        // Preview and Raw would be the same text: Raw alone, without tabs.
+        $("tab-doc-preview").hidden = true;
+        $("tab-doc-raw").hidden = true;
+        showDocTab("raw");
       }
-      var meta = document.createElement("p");
-      meta.className = "text-xs text-paper-muted dark:text-ink-muted";
-      meta.textContent = cfg.file_path + " (" + cfg.file_size + " bytes)";
-      doc.insertBefore(meta, doc.firstChild);
+      $("copy-raw").addEventListener("click", function () { copyRaw(); });
+      $("download").addEventListener("click", downloadRaw);
       $("answer").addEventListener("input", refresh);
     }
 
