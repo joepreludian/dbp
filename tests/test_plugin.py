@@ -56,3 +56,11 @@ def test_skill_says_unsent_text_is_kept_by_bp():
     skill = _skill()
     assert "saved by bp as they type" in skill and "saved in their browser" not in skill
     assert '"Unsent"' in skill
+
+
+def test_hooks_file_runs_bp_hook_at_session_start():
+    hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text())
+    [entry] = hooks["hooks"]["SessionStart"]
+    assert "matcher" not in entry
+    [hook] = entry["hooks"]
+    assert hook == {"type": "command", "command": 'python3 "${CLAUDE_PLUGIN_ROOT}/bin/bp.pyz" hook', "timeout": 10}

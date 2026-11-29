@@ -64,6 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     show = subs.add_parser("show", help="render a file in the browser and collect an answer")
     show.add_argument("file", type=Path, help="markdown (or text) file to show")
     _add_common(show)
+    subs.add_parser("hook", help="print the SessionStart hook output for Claude Code")
     auto = subs.add_parser("auto-show", help="open documents in bp without asking: show, or turn on or off")
     auto.add_argument("state", nargs="?", choices=("on", "off"), help="the new state; without it, print the current one")
     return parser
@@ -349,6 +350,10 @@ def main(argv: list[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0)
+    if args.mode == "hook":
+        from bp.hook import run as run_hook
+
+        return run_hook(sys.stdin, sys.stdout, os.environ)
     if args.mode == "auto-show":
         return run_auto_show(args.state, os.environ)
     try:
@@ -361,6 +366,8 @@ def main(argv: list[str] | None = None) -> int:
 def entry() -> None:
     """Console entry point: exit with main()'s return code (zipapp discards it otherwise)."""
     if not python_version_ok(sys.version_info):
+        if sys.argv[1:2] == ["hook"]:
+            sys.exit(0)  # a session start must not show an error; bp says why when it is opened
         found = ".".join(str(n) for n in sys.version_info[:3])
         need = ".".join(str(n) for n in MIN_PYTHON)
         print(f"bp: needs Python {need} or newer, found {found}", file=sys.stderr)
