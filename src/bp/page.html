@@ -279,7 +279,7 @@
 
   function showError(message, action) {
     var strip = $("error");
-    refused = false;
+    warned = "";
     strip.textContent = message;
     if (action) {
       var button = document.createElement("button");
@@ -303,13 +303,15 @@
   var saved = ""; // the text the process last confirmed for this session
   var seen = 0; // the number of the newest change of that text this tab knows
   var unsent = []; // summaries of the other stored prompts
-  var refused = false; // the error strip shows COPY.saveRefused
+  var refused = false; // the last save was refused
+  var warned = ""; // which of this page's own warnings the strip shows: "gone", "refused", "park" or ""
   var gone = false; // the process stopped answering
   var parking = false; // the stored copy is not parked yet: saving would overwrite it
+  var parkStuck = false; // the park failed: saving waits for another try
   var moving = false; // a take is in flight: a late save would overwrite the text it moves in
   var events = null; // the EventSource that keeps this prompt marked as open in a tab
   var saver = makeSaver(function (text) {
-    return api("/draft", { text: text, tab: tabId });
+    return api("/draft", { text: text, tab: tabId, base: seen });
   }, onSaved, function () {});
 
   // One call to the process behind this page. Without a body it is a GET.
@@ -350,12 +352,31 @@
     if (done || gone) return;
     gone = true;
     showError(goneText());
+    warned = "gone";
   }
 
+  // Takes back one of the page's own warnings, and only while the strip still shows it.
+  function clearWarning(kind) {
+    if (warned !== kind) return;
+    warned = "";
+    $("error").hidden = true;
+  }
+
+  // The text as the process stores it: a blank one is stored as nothing.
+  function editorText() {
+    var text = $("editor").value;
+    return text.trim() ? text : "";
+  }
+
+  // The process answers again: what could not be done while it was away is done now.
   function reachable() {
     if (!gone) return;
     gone = false;
-    $("error").hidden = true;
+    clearWarning("gone");
+    if (done) return;
+    if (!ready) loadFirst();
+    else if (parkStuck) parkThenSave();
+    else if (editorText() !== saved) saveDraft();
   }
 
   function loadFirst() {
@@ -364,7 +385,10 @@
     api("/drafts").then(function (reply) {
       loading = false;
       if (reply.ok && !ready && !done) applyFirst(reply);
-    }, function () { loading = false; });
+    }, function () {
+      loading = false;
+      setTimeout(loadFirst, RETRY_MS); // nothing is saved until it arrives: keep asking
+    });
   }
 
   function saveDraft() {
@@ -375,11 +399,15 @@
   function onSaved(reply, text) {
     if (done) return;
     if (!reply.ok) {
-      showError(COPY.saveRefused.replace("{reason}", reply.reason || reply.error || "no reason given"));
       refused = true;
+      showError(COPY.saveRefused.replace("{reason}", reply.reason || reply.error || "no reason given"));
+      warned = "refused";
       return;
     }
-    if (refused) { refused = false; $("error").hidden = true; }
+    refused = false;
+    clearWarning("refused");
+    // The process found a newer text in its file and set it aside as a prompt of its own.
+    if (Array.isArray(reply.others)) setUnsent(reply.others);
     if (reply.seq < seen) return; // another tab saved after this: the file holds its text
     seen = reply.seq;
     saved = text.trim() ? text : "";
@@ -388,6 +416,7 @@
   // The first list after the page loaded: the only one that may fill the editor.
   function applyFirst(reply) {
     ready = true;
+    if (typeof reply.seq === "number") seen = reply.seq;
     var editor = $("editor");
     var others = reply.others || [];
     var step = firstStep(reply.own, editor.value, others);
@@ -411,9 +440,11 @@
   // after the park sends whatever the editor holds by then.
   function parkThenSave() {
     parking = true;
+    parkStuck = false;
     api("/drafts/park", {}).then(function (reply) {
       if (!reply.ok) { parkFailed(reply.reason || reply.error); return; }
       parking = false;
+      clearWarning("park");
       if (reply.others) setUnsent(reply.others);
       saveDraft();
     }, function () { parkFailed(""); });
@@ -421,10 +452,12 @@
 
   function parkFailed(reason) {
     if (done) return;
+    parkStuck = true;
     showError(COPY.saveRefused.replace("{reason}", reason || "no answer"), {
       label: COPY.tryAgain,
       run: function () { $("error").hidden = true; parkThenSave(); }
     });
+    warned = "park";
   }
 
   // Another tab on this URL saved a text. This one follows unless it has an
@@ -434,11 +467,14 @@
   function onMirror(text, seq) {
     if (done || !ready || parking || moving) return;
     if (seq <= seen) return;
-    seen = seq;
     var editor = $("editor");
-    var current = editor.value.trim() ? editor.value : "";
+    // With an unsaved change of its own this tab keeps its text and does not count
+    // the other one as seen: its next save then tells the process to set that one
+    // aside instead of overwriting it.
+    if (editorText() !== saved) return;
     var show = mirrorText(editor.value, saved, text);
-    if (current === saved) saved = text;
+    seen = seq;
+    saved = text;
     if (show === null) return;
     editor.value = show;
     editor.selectionStart = editor.selectionEnd = show.length;
@@ -562,11 +598,9 @@
     var editor = $("editor");
     saver.idle().then(function () { settle(1); });
 
-    function stored() { return editor.value.trim() ? editor.value : ""; }
-
     function settle(tries) {
       if (done || busy || parking || moving) return;
-      if (stored() === saved) { take(); return; }
+      if (editorText() === saved) { take(); return; }
       if (tries === 0 || refused || gone) return; // the text could not be saved: leave it where it is
       saver.push(editor.value);
       saver.idle().then(function () { settle(tries - 1); });
@@ -608,9 +642,11 @@
         moving = false;
         var held = reply.own ? reply.own.text : "";
         if (held === saved) {
+          if (typeof reply.seq === "number") seen = reply.seq;
           setUnsent(reply.others || []); // nothing moved
           saveDraft();
-        } else if (stored() === saved) {
+        } else if (editorText() === saved) {
+          if (typeof reply.seq === "number") seen = reply.seq;
           show(held, reply.others || []); // it did move, and nothing was typed since
         } else {
           applyFirst(reply); // it moved and there is new typing: keep both
@@ -703,7 +739,11 @@
     $("error").hidden = true;
     $("send").textContent = "Sending...";
     refresh();
-    post("/answer", { text: source().value }).then(function () {
+    var answer = { text: source().value };
+    // Before the first list, or while the stored copy waits to be set aside, the
+    // process's file is another text than this one: it must stay.
+    if (cfg.mode === "write" && cfg.drafts && (!ready || parking)) answer.draft = false;
+    post("/answer", answer).then(function () {
       finish("sent");
     }, function (err) {
       busy = false;

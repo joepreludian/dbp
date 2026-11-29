@@ -228,6 +228,10 @@ class Drafts:
             try:
                 with os.fdopen(fd, "w", encoding="ascii") as fh:
                     json.dump(entry, fh)  # ASCII with escapes: any text a page can send is storable
+                    fh.flush()
+                    # On disk before it takes the name: a power cut must never leave
+                    # an empty file where the previous complete one was.
+                    os.fsync(fh.fileno())
                 os.replace(tmp, path)
             except BaseException:
                 try:

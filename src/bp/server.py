@@ -27,6 +27,7 @@ PRESENCE_PING = 15.0  # seconds of silence before a keep-alive comment
 class Outcome:
     kind: Literal["answer", "cancel", "timeout"]
     text: str | None = None
+    keep_draft: bool = False  # the stored prompt is another text than this answer: it stays
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -72,7 +73,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
             return
         with self.server.guard:
-            reply = {"ok": True, "own": drafts.own(), "others": drafts.others()}
+            reply = {"ok": True, "own": drafts.own(), "others": drafts.others(), "seq": self.server.changes}
         self._send_json(HTTPStatus.OK, reply)
 
     def _drafts_post(self, path: str, body: dict) -> None:
@@ -89,7 +90,12 @@ class _Handler(BaseHTTPRequestHandler):
             elif path == "/draft" and not isinstance(body.get("text"), str):
                 status, reply = HTTPStatus.BAD_REQUEST, {"ok": False, "error": "text must be a string"}
             else:
-                status, reply = HTTPStatus.OK, self._drafts_op(drafts, path, body)
+                # "base" is the number of the change the page's text was built on. When
+                # the file holds a newer one, a tab missed it: the newer text is set
+                # aside as a prompt of its own instead of being overwritten.
+                base = body.get("base")
+                stale = path == "/draft" and type(base) is int and base < self.server.changes
+                status, reply = HTTPStatus.OK, self._drafts_op(drafts, path, body, stale)
                 if reply["ok"] and path in ("/draft", "/drafts/take"):
                     # The own text changed. The other tabs on this URL get it, with
                     # a number: the reply and the stream are two connections, so a
@@ -109,7 +115,9 @@ class _Handler(BaseHTTPRequestHandler):
         if server.drafts is None:
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
             return
-        joined = server.join(tab)
+        with server.guard:  # no save between reading the text and joining
+            own = server.drafts.own()
+            joined = server.join(tab, own["text"] if own else "")
         if joined is None:
             self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "already answered"})
             return
@@ -146,12 +154,13 @@ class _Handler(BaseHTTPRequestHandler):
             server.leave(key)
 
     @staticmethod
-    def _drafts_op(drafts: Drafts, path: str, body: dict) -> dict:
+    def _drafts_op(drafts: Drafts, path: str, body: dict, stale: bool = False) -> dict:
         """One operation on the folder. A refusal is a reply too: {"ok": false, "error": code}."""
         try:
             if path == "/draft":
+                parked = drafts.park() if stale else None
                 drafts.save(body["text"])
-                return {"ok": True}
+                return {"ok": True, "others": drafts.others()} if parked else {"ok": True}
             if path == "/drafts/take":
                 own = drafts.take(body.get("from"))
                 return {"ok": True, "own": own, "others": drafts.others()}
@@ -213,7 +222,9 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(text, str):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "text must be a string"})
                 return
-            outcome = Outcome("answer", text)
+            # "draft": false comes from a page that answered before it knew, or had
+            # set aside, what the run's file holds.
+            outcome = Outcome("answer", text, keep_draft=body.get("draft") is False)
         else:
             outcome = Outcome("cancel", None)
         if not self.server.resolve(outcome):
@@ -247,13 +258,24 @@ class _Server(NoLookupHTTPServer):
         self._presence_seq = 0
         self._changes = 0  # how many times the own text changed through this server
 
-    def join(self, tab: str | None) -> tuple[int, queue.Queue] | None:
-        """Register one open tab; the first one makes the prompt held. None once closing."""
+    @property
+    def changes(self) -> int:
+        """The number of the newest change of the own text."""
+        with self._presence_lock:
+            return self._changes
+
+    def join(self, tab: str | None, text: str = "") -> tuple[int, queue.Queue] | None:
+        """Register one open tab; the first one makes the prompt held. None once closing.
+
+        ``text`` is the own text as it is now. It is the stream's first message, so a
+        tab that reconnects learns what it missed.
+        """
         with self._presence_lock:
             if self.closing.is_set():
                 return None
             self._presence_seq += 1
             events: queue.Queue = queue.Queue()
+            events.put((self._changes, text))
             self._presence[self._presence_seq] = (tab, events)
             if len(self._presence) == 1 and self.drafts is not None:
                 self.drafts.hold()
@@ -278,14 +300,14 @@ class _Server(NoLookupHTTPServer):
     def resolve(self, outcome: Outcome) -> bool:
         """Record the outcome if none is recorded yet. First caller wins.
 
-        An accepted answer removes the run's unsent prompt in the same step.
+        From here on nothing is written to the drafts folder through this server.
+        The file of an answered run is removed by its caller, once the answer is
+        delivered.
         """
         with self.guard:
             if self.outcome is not None:
                 return False
             self.outcome = outcome
-            if outcome.kind == "answer" and self.drafts is not None:
-                self.drafts.discard()
             return True
 
 
@@ -314,12 +336,15 @@ class PrompterServer:
     def wait(self, timeout: float | None) -> Outcome:
         self._server.done.wait(timeout)
         self.close()
-        return self._server.outcome or Outcome("timeout", None)
+        assert self._server.outcome is not None
+        return self._server.outcome
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        # A request still on its way must be refused from now on, not told "sent".
+        self._server.resolve(Outcome("timeout", None))
         self._server.closing.set()  # open presence streams end by themselves
         if self._thread is not None:
             self._server.shutdown()

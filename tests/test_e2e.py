@@ -326,3 +326,51 @@ def test_a_write_run_writes_no_key_file():
     assert sorted(p.name for p in state.iterdir()) == ["drafts"]
     assert post(port, "/cancel", {"k": token}) == 200
     finish(proc)
+
+
+def test_an_answer_nobody_reads_keeps_the_draft_file():
+    proc, _, _, port, token = start("write")
+    call(port, "/draft", {"k": token, "text": "never delivered"})
+    proc.stdout.close()                                    # whoever started bp is gone
+    assert post(port, "/answer", {"k": token, "text": "never delivered"}) == 200
+    try:
+        code = proc.wait(timeout=10)
+    finally:
+        proc.kill()
+        proc.stderr.close()
+    assert code != 0
+    assert [json.loads((drafts_folder() / n).read_text())["text"] for n in names("*.json")] == ["never delivered"]
+
+
+def test_half_a_surrogate_pair_in_the_answer_is_delivered(tmp_path):
+    answer_file = tmp_path / "a.md"
+    proc, _, _, port, token = start("write", "--output", str(answer_file))
+    call(port, "/draft", {"k": token, "text": "a\ud83d"})
+    assert post(port, "/answer", {"k": token, "text": "a\ud83d"}) == 200
+    code, out, _ = finish(proc)
+    assert (code, out, answer_file.read_bytes()) == (0, b"a?", b"a?")
+    assert names("*") == []
+
+
+def test_an_answer_that_is_not_the_stored_text_keeps_the_stored_one():
+    proc, _, _, port, token = start("write")
+    call(port, "/draft", {"k": token, "text": "stored, never sent"})
+    assert post(port, "/answer", {"k": token, "text": "typed early", "draft": False}) == 200
+    code, out, _ = finish(proc)
+    assert (code, out) == (0, b"typed early")
+    assert [json.loads((drafts_folder() / n).read_text())["text"] for n in names("*.json")] == ["stored, never sent"]
+
+
+def test_an_answer_that_cannot_reach_its_file_keeps_the_draft(tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.mkdir()
+    proc, _, _, port, token = start("write", "--output", str(blocker / "a.md"))
+    call(port, "/draft", {"k": token, "text": "printed only"})
+    blocker.chmod(0o500)
+    try:
+        assert post(port, "/answer", {"k": token, "text": "printed only"}) == 200
+        code, out, err = finish(proc)
+    finally:
+        blocker.chmod(0o700)
+    assert (code, out) == (0, b"printed only") and b"could not be written" in err
+    assert len(names("*.json")) == 1

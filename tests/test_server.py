@@ -164,7 +164,7 @@ def get_json(srv, path):
 
 
 def test_save_then_list_round_trip(dsrv, tmp_path):
-    assert get_json(dsrv, "/drafts?k=tok-123") == (200, {"ok": True, "own": None, "others": []})
+    assert get_json(dsrv, "/drafts?k=tok-123") == (200, {"ok": True, "own": None, "others": [], "seq": 0})
     assert post(dsrv, "/draft", {"k": "tok-123", "text": "# Hi"}) == (200, {"ok": True, "seq": 1})
     status, body = get_json(dsrv, "/drafts?k=tok-123")
     assert status == 200 and body["own"]["text"] == "# Hi" and body["others"] == []
@@ -231,15 +231,39 @@ def test_save_needs_text_to_be_a_string(dsrv):
     assert post(dsrv, "/draft", {"k": "tok-123"})[0] == 400
 
 
-def test_the_answer_removes_the_own_file_and_ends_saving(dsrv, tmp_path):
+def test_an_accepted_answer_ends_saving_and_leaves_the_file_to_its_caller(dsrv, tmp_path):
+    # The file goes only once the answer is delivered, and that is the caller's part.
     post(dsrv, "/draft", {"k": "tok-123", "text": "sent text"})
     Drafts(tmp_path, "row-11111111", ORIGIN).save("another")
     assert post(dsrv, "/answer", {"k": "tok-123", "text": "sent text"})[0] == 200
-    assert [p.name for p in tmp_path.glob("*.json")] == ["row-11111111.json"]
+    both = sorted(p.name for p in tmp_path.glob("*.json"))
+    assert both == sorted([f"{OWN}.json", "row-11111111.json"])
     for path, body in [("/draft", {"text": "late key"}), ("/drafts/take", {"from": "row-11111111"}),
                        ("/drafts/park", {}), ("/drafts/remove", {"ids": ["row-11111111"]})]:
         assert post(dsrv, path, dict(body, k="tok-123")) == (409, {"ok": False, "error": "already answered"})
-    assert [p.name for p in tmp_path.glob("*.json")] == ["row-11111111.json"]
+    assert sorted(p.name for p in tmp_path.glob("*.json")) == both
+    assert Drafts(tmp_path, OWN, ORIGIN).own()["text"] == "sent text"
+    outcome = dsrv.wait(5)
+    assert (outcome.kind, outcome.text, outcome.keep_draft) == ("answer", "sent text", False)
+
+
+def test_an_answer_can_say_the_stored_copy_is_another_text(dsrv):
+    assert post(dsrv, "/answer", {"k": "tok-123", "text": "typed early", "draft": False})[0] == 200
+    assert dsrv.wait(5).keep_draft is True
+
+
+def test_nothing_is_accepted_once_the_wait_is_over(dsrv):
+    # A Send that arrives as the timeout fires must be refused, not told "sent".
+    assert dsrv.wait(0.05).kind == "timeout"
+    assert dsrv._server.resolve(Outcome("answer", "too late")) is False
+    assert dsrv._server.outcome.kind == "timeout"
+
+
+def test_closing_ends_the_run_for_requests_still_on_their_way(tmp_path):
+    server = PrompterServer(dict(CFG), "127.0.0.1", 0, drafts=Drafts(tmp_path, OWN, ORIGIN))
+    server.start()
+    server.close()                                             # what an interrupt does
+    assert server._server.resolve(Outcome("answer", "too late")) is False
 
 
 def test_cancel_keeps_the_own_file_and_ends_saving(dsrv, tmp_path):
@@ -285,6 +309,12 @@ class Stream:
         self.sock.close()
 
 
+def events(stream):
+    """The messages a stream has received so far."""
+    chunks = stream.buf.split(b"data: ")[1:]
+    return [json.loads(c.split(b"\n\n", 1)[0].decode("utf-8")) for c in chunks if b"\n\n" in c]
+
+
 def until(check, timeout=3.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -323,10 +353,9 @@ def test_a_save_reaches_the_other_tabs_on_the_same_url(dsrv):
     try:
         assert one.read_until(b": open") and two.read_until(b": open")
         post(dsrv, "/draft", {"k": "tok-123", "text": "héllo\nline", "tab": "a"})
-        assert two.read_until(b"}\n\n")                             # one whole event has arrived
-        event = two.buf.split(b"data: ", 1)[1].split(b"\n\n", 1)[0]
-        assert json.loads(event.decode("utf-8")) == {"own": "héllo\nline", "seq": 1}
-        assert not one.read_until(b"data: ", timeout=0.6)           # never echoed to the sender
+        assert two.read_until(b'"seq": 1}\n\n')                     # the whole event has arrived
+        assert events(two) == [{"own": "", "seq": 0}, {"own": "héllo\nline", "seq": 1}]
+        assert not one.read_until(b'"seq": 1', timeout=0.6)         # never echoed to the sender
         post(dsrv, "/draft", {"k": "tok-123", "text": "  ", "tab": "b"})
         assert one.read_until(b'data: {"own": "", "seq": 2}')       # blank is mirrored as empty
     finally:
@@ -344,7 +373,7 @@ def test_a_take_reaches_the_other_tabs_on_the_same_url(dsrv, tmp_path):
         status, body = post(dsrv, "/drafts/take", {"k": "tok-123", "from": "row-11111111", "tab": "a"})
         assert (status, body["ok"], body["seq"]) == (200, True, 1)
         assert two.read_until(b'data: {"own": "row text", "seq": 1}\n\n')
-        assert not one.read_until(b"data: ", timeout=0.6)
+        assert not one.read_until(b'"seq": 1', timeout=0.6)
     finally:
         one.close()
         two.close()
@@ -359,6 +388,34 @@ def test_every_change_of_the_own_text_gets_the_next_number(dsrv, tmp_path):
     refused = post(dsrv, "/drafts/take", {"k": "tok-123", "from": "nope-0000000"})[1]
     assert refused["ok"] is False and "seq" not in refused
     assert post(dsrv, "/draft", {"k": "tok-123", "text": "c"})[1]["seq"] == 4
+
+
+def test_a_new_stream_starts_with_the_text_as_it_is_now(dsrv):
+    # A tab whose stream broke missed what was saved meanwhile: the new stream catches it up.
+    post(dsrv, "/draft", {"k": "tok-123", "text": "version 1"})
+    post(dsrv, "/draft", {"k": "tok-123", "text": "version 2"})
+    s = Stream(dsrv, "b")
+    try:
+        assert s.read_until(b'"seq": 2}\n\n')
+        assert s.buf.index(b": open") < s.buf.index(b"data: ")
+        assert events(s) == [{"own": "version 2", "seq": 2}]
+    finally:
+        s.close()
+    assert get_json(dsrv, "/drafts?k=tok-123")[1]["seq"] == 2    # the list says which change it shows
+
+
+def test_a_save_built_on_older_text_keeps_the_newer_one_as_its_own_prompt(dsrv, tmp_path):
+    # A tab that missed "version 2" must not wipe it with a key typed into "version 1".
+    post(dsrv, "/draft", {"k": "tok-123", "text": "version 1", "base": 0})
+    post(dsrv, "/draft", {"k": "tok-123", "text": "version 2", "base": 1})
+    assert get_json(dsrv, "/drafts?k=tok-123")[1]["others"] == []            # in step: nothing is set aside
+    status, body = post(dsrv, "/draft", {"k": "tok-123", "text": "version 1!", "base": 1})
+    assert (status, body["ok"], body["seq"]) == (200, True, 3)
+    assert [o["title"] for o in body["others"]] == ["version 2"]
+    listed = get_json(dsrv, "/drafts?k=tok-123")[1]
+    assert listed["own"]["text"] == "version 1!" and [o["title"] for o in listed["others"]] == ["version 2"]
+    assert "others" not in post(dsrv, "/draft", {"k": "tok-123", "text": "version 1!!", "base": 3})[1]
+    assert len(get_json(dsrv, "/drafts?k=tok-123")[1]["others"]) == 1
 
 
 def test_presence_needs_the_token_and_drafts(dsrv, srv):

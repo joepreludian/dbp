@@ -146,7 +146,7 @@ def write_output_atomic(path: Path, text: str) -> None:
     """Write text to path so the file either exists complete or not at all."""
     path = Path(path)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    data = text.encode("utf-8")
+    data = text.encode("utf-8", "replace")  # half a surrogate pair cannot be written; "?" stands for it
     with open(tmp, "wb") as fh:
         fh.write(data)
         fh.flush()
@@ -307,13 +307,18 @@ def run(opts: Options) -> int:
 
     if outcome.kind == "answer":
         assert outcome.text is not None
-        sys.stdout.buffer.write(outcome.text.encode("utf-8"))
+        sys.stdout.buffer.write(outcome.text.encode("utf-8", "replace"))
         sys.stdout.buffer.flush()
+        delivered = True
         if opts.output is not None:
             try:
                 write_output_atomic(opts.output, outcome.text)
             except OSError as exc:
+                delivered = False
                 print(f"bp: answer printed to stdout but could not be written to {opts.output}: {exc}", file=sys.stderr)
+        # Only now: the unsent copy goes once the answer is out, never before.
+        if drafts is not None and delivered and not outcome.keep_draft:
+            drafts.discard()
         return 0
     if outcome.kind == "cancel":
         return 1

@@ -353,3 +353,22 @@ def test_a_stale_marker_goes_with_its_row(tmp_path):
     d.take("row-11111111")
     assert d.remove(["row-22222222"]) == ["row-22222222"]
     assert sorted(p.name for p in tmp_path.iterdir()) == [f"{OWN}.json"]
+
+
+def test_a_save_is_on_disk_before_it_replaces_the_stored_copy(tmp_path, monkeypatch):
+    # Without the sync, a power cut right after the rename can leave an empty file under the final name.
+    order = []
+    real_sync, real_replace = os.fsync, os.replace
+
+    def sync(fd):
+        order.append("sync")
+        return real_sync(fd)
+
+    def replace(src, dst):
+        order.append("replace")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    monkeypatch.setattr(os, "replace", replace)
+    make(tmp_path).save("x")
+    assert order == ["sync", "replace"]

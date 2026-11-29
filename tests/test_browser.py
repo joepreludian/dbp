@@ -314,6 +314,25 @@ def test_a_take_in_one_tab_shows_in_the_other(browser, session):
     cancel(proc, port, token)
 
 
+def test_a_tab_that_missed_a_save_does_not_wipe_it(browser, session):
+    proc, url, port, token = session
+    one, two = browser.open(url), browser.open(url)
+    one.type("version 1")
+    two.until('document.getElementById("editor").value === "version 1"')
+    two.ev("events.close(); return 1;")                       # tab two's stream breaks
+    one.type("version 2, a long paragraph")
+    assert two.editor() == "version 1"                         # it never heard of version 2
+    two.type("version 1!")                                     # one key into the old text
+    one.until('document.getElementById("editor").value === "version 1!"')
+    folder = Path(os.environ["XDG_STATE_HOME"]) / "beautiful-prompter" / "drafts"
+    assert stored(folder) == ["version 1!", "version 2, a long paragraph"]
+    assert two.ev('return document.getElementById("unsent-count").textContent;') == "1"
+    two.ev("connectPresence(); return 1;")                     # and a new stream catches a tab up
+    one.type("version 3")
+    two.until('document.getElementById("editor").value === "version 3"')
+    cancel(proc, port, token)
+
+
 def test_a_row_clicked_while_sending_is_not_lost(browser, session):
     proc, url, port, token = session
     folder = seed([("old-11111111", "ROW TEXT that was never sent")])
