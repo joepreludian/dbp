@@ -20,7 +20,6 @@ from urllib.parse import urlsplit
 from bp import __version__
 
 DEFAULT_BIND = "127.0.0.1"
-DEFAULT_STORE_PORT = 27182
 DEFAULT_URL_HOST = "localhost"
 MIN_PYTHON = (3, 10)
 GIT_TIMEOUT = 2.0  # seconds; a slow or hung git must not delay the page noticeably
@@ -41,14 +40,12 @@ class Options:
     output: Path | None
     open_browser: bool
     title: str | None
-    store_port: int = DEFAULT_STORE_PORT
 
 
 def _add_common(sub: argparse.ArgumentParser) -> None:
     sub.add_argument("--bind", help="address to listen on (env BP_BIND, default 127.0.0.1)")
     sub.add_argument("--url-host", help="host to print in the URL (env BP_URL_HOST, default localhost)")
     sub.add_argument("--port", type=int, help="port to listen on (env BP_PORT, default: a free port)")
-    sub.add_argument("--store-port", type=int, help="port of the shared prompt store (env BP_STORE_PORT, default 27182)")
     sub.add_argument("--timeout", type=float, help="give up after this many seconds")
     sub.add_argument("--output", type=Path, help="also write the answer to this file")
     sub.add_argument("--no-open", action="store_true", help="do not try to open a local browser")
@@ -81,18 +78,6 @@ def resolve_options(args: argparse.Namespace, env: Mapping[str, str]) -> Options
             raise UsageError(f"BP_PORT must be an integer, got {port_raw!r}") from exc
     if not 0 <= port <= 65535:
         raise UsageError(f"port must be between 0 and 65535, got {port}")
-    if args.store_port is not None:
-        store_port = args.store_port
-    else:
-        store_raw = env.get("BP_STORE_PORT", str(DEFAULT_STORE_PORT))
-        try:
-            store_port = int(store_raw)
-        except ValueError as exc:
-            raise UsageError(f"BP_STORE_PORT must be an integer, got {store_raw!r}") from exc
-    if not 1 <= store_port <= 65535:
-        raise UsageError(f"store port must be between 1 and 65535, got {store_port}")
-    if args.mode == "write" and port != 0 and port == store_port:
-        raise UsageError(f"port and store port must differ, both are {port}")
     return Options(
         mode=args.mode,
         file=getattr(args, "file", None),
@@ -103,7 +88,6 @@ def resolve_options(args: argparse.Namespace, env: Mapping[str, str]) -> Options
         output=args.output,
         open_browser=not args.no_open,
         title=args.title,
-        store_port=store_port,
     )
 
 
@@ -243,8 +227,6 @@ def build_config(
     document: str | None,
     token: str,
     context: dict | None = None,
-    store_key: str | None = None,
-    store_key_path: str | None = None,
     saving: bool = False,
     drafts_dir: str | None = None,
 ) -> dict:
@@ -261,10 +243,6 @@ def build_config(
         )
     else:
         config.update(
-            draft_id=secrets.token_urlsafe(9),
-            store_key=store_key,
-            store_port=opts.store_port if store_key else None,
-            store_key_path=store_key_path,
             drafts=saving,  # whether this run saves the prompt to a file
             drafts_dir=drafts_dir,
         )
@@ -278,15 +256,11 @@ def run(opts: Options) -> int:
     if opts.output is not None:
         prepare_output(opts.output)
     token = secrets.token_urlsafe(32)
-    store_key: str | None = None
-    store_path: str | None = None
-    store = None
     context: dict | None = None
     drafts = None
     drafts_path: str | None = None
     if opts.mode == "write":
         from bp.drafts import drafts_dir, new_id, open_drafts
-        from bp.store import StoreListener, key_path, load_or_create_key
 
         # The header context is also where each unsent prompt says it was written.
         context = detect_context(Path.cwd())
@@ -296,30 +270,17 @@ def run(opts: Options) -> int:
             drafts_path = "~/.local/state/beautiful-prompter/drafts"
         # None when the folder cannot be used: the page says so and bp still works.
         drafts = open_drafts(os.environ, new_id(), context)
-
-        try:
-            store_path = str(key_path(os.environ))
-        except (OSError, RuntimeError, ValueError):
-            # No home directory: no key and no store, but bp still works.
-            store_path = "~/.local/state/beautiful-prompter/store.key"
-        store_key = load_or_create_key(os.environ)
-        if store_key:
-            store = StoreListener(opts.bind, opts.store_port, store_key)
     try:
         config = build_config(
             opts,
             document,
             token,
             context=context,
-            store_key=store_key,
-            store_key_path=store_path,
             saving=drafts is not None,
             drafts_dir=drafts_path,
         )
-        server = PrompterServer(config, opts.bind, opts.port, store=store, drafts=drafts)
+        server = PrompterServer(config, opts.bind, opts.port, drafts=drafts)
     except OSError as exc:
-        if store is not None:
-            store.close()
         if drafts is not None:
             drafts.close()
         if opts.port:

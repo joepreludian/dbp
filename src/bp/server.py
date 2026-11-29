@@ -16,7 +16,6 @@ from urllib.parse import parse_qs, urlsplit
 from bp.drafts import DraftError, Drafts
 from bp.httpd import NoLookupHTTPServer
 from bp.page import render_page
-from bp.store import StoreListener
 
 MAX_BODY_BYTES = 64 * 1024 * 1024
 DRAFT_POSTS = ("/draft", "/drafts/take", "/drafts/park", "/drafts/remove")
@@ -185,8 +184,6 @@ class _Handler(BaseHTTPRequestHandler):
         if parts.path != "/":
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
             return
-        if self.server.store is not None:
-            self.server.store.ensure()
         self._send(HTTPStatus.OK, self.server.page, "text/html; charset=utf-8")
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib naming
@@ -235,11 +232,9 @@ class _Server(NoLookupHTTPServer):
         address: tuple[str, int],
         token: str,
         page: bytes,
-        store: StoreListener | None = None,
         drafts: Drafts | None = None,
     ) -> None:
         super().__init__(address, _Handler)
-        self.store = store
         self.drafts = drafts
         self.token = token
         self.page = page
@@ -302,21 +297,17 @@ class PrompterServer:
         config: dict,
         bind: str,
         port: int,
-        store: StoreListener | None = None,
         drafts: Drafts | None = None,
     ) -> None:
         self.token: str = config["token"]
         page = render_page(config).encode("utf-8")
-        self._store = store
         self._drafts = drafts
-        self._server = _Server((bind, port), self.token, page, store, drafts)
+        self._server = _Server((bind, port), self.token, page, drafts)
         self.port: int = self._server.server_address[1]
         self._thread: threading.Thread | None = None
         self._closed = False
 
     def start(self) -> None:
-        if self._store is not None:
-            self._store.ensure()
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 
@@ -334,7 +325,5 @@ class PrompterServer:
             self._server.shutdown()
             self._thread.join()
         self._server.server_close()
-        if self._store is not None:
-            self._store.close()
         if self._drafts is not None:
             self._drafts.close()

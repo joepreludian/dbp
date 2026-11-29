@@ -1,4 +1,3 @@
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -216,34 +215,6 @@ def test_detect_context_shares_one_deadline(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
-def test_store_port_default_env_and_flag():
-    p = build_parser()
-    assert resolve_options(p.parse_args(["write"]), {}).store_port == 27182
-    assert resolve_options(p.parse_args(["write"]), {"BP_STORE_PORT": "4100"}).store_port == 4100
-    args = p.parse_args(["write", "--store-port", "4200"])
-    assert resolve_options(args, {"BP_STORE_PORT": "4100"}).store_port == 4200
-    assert resolve_options(p.parse_args(["show", "f.md", "--store-port", "4200"]), {}).store_port == 4200
-
-
-@pytest.mark.parametrize("argv,env", [
-    (["write", "--store-port", "0"], {}),
-    (["write", "--store-port", "70000"], {}),
-    (["write", "--store-port", "-1"], {}),
-    (["write"], {"BP_STORE_PORT": "abc"}),
-    (["write"], {"BP_STORE_PORT": "0"}),
-    (["write", "--port", "4300", "--store-port", "4300"], {}),
-    (["write", "--port", "4300"], {"BP_STORE_PORT": "4300"}),
-])
-def test_bad_store_port_is_usage_error(argv, env):
-    with pytest.raises(UsageError):
-        resolve_options(build_parser().parse_args(argv), env)
-
-
-def test_bad_store_port_exits_2(capsys):
-    assert main(["write", "--no-open", "--store-port", "0"]) == 2
-    assert "store port" in capsys.readouterr().err
-
-
 @pytest.mark.parametrize("raw,want", [
     ("Jon-T.local", "Jon-T"), ("lima-dev-k-spec-main", "lima-dev-k-spec-main"),
     ("box.example.org", "box"), ("", None), (".local", None),
@@ -265,36 +236,6 @@ def test_short_hostname_never_raises(monkeypatch):
 CTX = {"folder": "f", "path": "/f", "repo": None, "branch": None, "host": "box"}
 
 
-def test_build_config_write_has_draft_and_store_fields():
-    from bp.cli import Options, build_config
-    opts = Options("write", None, "127.0.0.1", "localhost", 0, None, None, True, None, 4100)
-    a = build_config(opts, None, "TOKEN", context=CTX, store_key="K" * 43, store_key_path="/s/store.key")
-    b = build_config(opts, None, "TOKEN", context=CTX, store_key="K" * 43, store_key_path="/s/store.key")
-    assert re.fullmatch(r"[A-Za-z0-9_-]{12}", a["draft_id"]) and a["draft_id"] != b["draft_id"]
-    assert (a["store_port"], a["store_key"], a["store_key_path"]) == (4100, "K" * 43, "/s/store.key")
-
-
-def test_build_config_write_without_key_has_no_store():
-    from bp.cli import Options, build_config
-    opts = Options("write", None, "127.0.0.1", "localhost", 0, None, None, True, None, 4100)
-    cfg = build_config(opts, None, "T", context=CTX, store_key=None, store_key_path="/s/store.key")
-    assert cfg["store_port"] is None and cfg["store_key"] is None and cfg["store_key_path"] == "/s/store.key"
-
-
-def test_build_config_show_has_no_store_fields():
-    from bp.cli import Options, build_config
-    opts = Options("show", Path("a.md"), "127.0.0.1", "localhost", 0, None, None, True, None, 4100)
-    cfg = build_config(opts, "x", "T", context=CTX, store_key="K" * 43, store_key_path="/s/store.key")
-    assert not {"draft_id", "store_port", "store_key", "store_key_path"} & set(cfg)
-
-
-def test_show_may_use_the_store_port_as_its_port():
-    p = build_parser()
-    opts = resolve_options(p.parse_args(["show", "f.md", "--port", "4300", "--store-port", "4300"]), {})
-    assert (opts.port, opts.store_port) == (4300, 4300)
-    assert resolve_options(p.parse_args(["show", "f.md"]), {"BP_PORT": "27182"}).port == 27182
-
-
 def test_write_runs_without_a_home_directory(monkeypatch, capsys):
     import bp.cli as cli
     monkeypatch.delenv("HOME", raising=False)
@@ -312,8 +253,6 @@ def test_write_runs_without_a_home_directory(monkeypatch, capsys):
     monkeypatch.setattr(cli, "build_config", spy)
     assert main(["write", "--no-open", "--timeout", "0.2"]) == 124
     assert "Beautiful Prompter is waiting at" in capsys.readouterr().err
-    assert seen["store_key"] is None
-    assert isinstance(seen["store_key_path"], str) and seen["store_key_path"]
     assert seen["saving"] is False
     assert seen["drafts_dir"] == "~/.local/state/beautiful-prompter/drafts"
 
@@ -330,3 +269,22 @@ def test_build_config_show_has_no_drafts_fields():
     from bp.cli import Options, build_config
     opts = Options("show", Path("a.md"), "127.0.0.1", "localhost", 0, None, None, True, None)
     assert not {"drafts", "drafts_dir"} & set(build_config(opts, "x", "T", context=CTX, saving=True, drafts_dir="/s"))
+
+
+def test_the_store_port_flag_is_gone(capsys):
+    # --timeout keeps this from waiting for ever while the flag is still accepted
+    assert main(["write", "--no-open", "--timeout", "0.2", "--store-port", "4100"]) == 2
+    assert "--store-port" in capsys.readouterr().err
+
+
+def test_the_store_port_variable_is_ignored():
+    opts = resolve_options(build_parser().parse_args(["write"]), {"BP_STORE_PORT": "not a number"})
+    assert not hasattr(opts, "store_port")
+    assert resolve_options(build_parser().parse_args(["show", "f.md"]), {"BP_PORT": "27182"}).port == 27182
+
+
+def test_write_config_has_no_store_fields():
+    from bp.cli import Options, build_config
+    opts = Options("write", None, "127.0.0.1", "localhost", 0, None, None, True, None)
+    cfg = build_config(opts, None, "T", context=CTX, saving=True, drafts_dir="/s/drafts")
+    assert not {"draft_id", "store_key", "store_port", "store_key_path"} & set(cfg)
