@@ -362,3 +362,10 @@ def test_show_document_survives_the_embed_byte_for_byte():
     doc = "\ufeff# Title\r\n\r\n</script><!-- \u00e9 \U0001f642\r\nlast"
     html = render_page(dict(SHOW, document=doc))
     assert json.loads(_config_block(html))["document"] == doc
+
+
+def test_the_path_line_wraps_instead_of_being_cut():
+    section = _show_section(render_page(SHOW))
+    tag = section[section.rindex("<p", 0, section.index('id="doc-path"')):]
+    tag = tag[:tag.index(">")]
+    assert "truncate" not in tag and "break-all" in tag

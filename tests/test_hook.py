@@ -98,3 +98,54 @@ def test_hook_on_an_old_python_is_silent(monkeypatch, capsys):
 def test_the_hook_path_parses_on_python_3_9():
     for name in ("__init__.py", "__main__.py", "cli.py"):
         ast.parse((ROOT / "src" / "bp" / name).read_text(), feature_version=(3, 9))
+
+
+class _RaisingStdin:
+    def isatty(self):
+        return False
+
+    def read(self, n=-1):
+        raise UnicodeDecodeError("ascii", b"\xc3", 0, 1, "ordinal not in range(128)")
+
+
+def _setting_on(tmp_path):
+    (tmp_path / "beautiful-prompter").mkdir(exist_ok=True)
+    (tmp_path / "beautiful-prompter" / "settings.json").write_text('{"v": 1, "auto_show": true}')
+
+
+def test_a_stdin_that_fails_does_not_turn_auto_show_off(tmp_path):
+    _setting_on(tmp_path)
+    out = io.StringIO()
+    assert run(_RaisingStdin(), out, {"XDG_STATE_HOME": str(tmp_path)}) == 0
+    assert json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"] == RULES_ON
+
+
+def test_deeply_nested_garbage_does_not_turn_auto_show_off(tmp_path):
+    _setting_on(tmp_path)
+    out = io.StringIO()
+    assert run(io.StringIO("[" * (1024 * 1024)), out, {"XDG_STATE_HOME": str(tmp_path)}) == 0
+    assert json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"] == RULES_ON
+
+
+def test_bp_pyz_hook_under_an_ascii_locale_reads_a_utf8_event(tmp_path):
+    _setting_on(tmp_path)
+    event = json.dumps({"source": "startup", "cwd": "/Users/jön/café"}, ensure_ascii=False).encode("utf-8")
+    proc = subprocess.run([sys.executable, "-X", "utf8=0", str(ROOT / "bin" / "bp.pyz"), "hook"], input=event,
+                          capture_output=True, timeout=10,
+                          env={"XDG_STATE_HOME": str(tmp_path), "LC_ALL": "en_US.US-ASCII", "PYTHONUTF8": "0"})
+    assert proc.returncode == 0 and proc.stderr == b""
+    reply = json.loads(proc.stdout)
+    assert reply["systemMessage"] == TIP and reply["hookSpecificOutput"]["additionalContext"] == RULES_ON
+
+
+def test_the_zipapp_entry_keeps_the_hook_silent_on_any_old_python(monkeypatch):
+    import scripts.build_pyz as build
+
+    monkeypatch.setattr(sys, "version_info", (3, 6, 15, "final", 0))
+    monkeypatch.setattr(sys, "argv", ["bp", "hook"])
+    # On Python 3.6 importing bp.cli is a SyntaxError: the check must come before it.
+    monkeypatch.setitem(sys.modules, "bp.cli", None)
+    with pytest.raises(SystemExit) as exc:
+        exec(compile(build.MAIN_PY, "__main__.py", "exec"), {"__name__": "__main__"})
+    assert exc.value.code == 0
+    assert "from __future__" not in build.MAIN_PY

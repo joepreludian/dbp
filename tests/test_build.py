@@ -66,7 +66,9 @@ def test_entries_are_normalized():
             mode = (info.external_attr >> 16) & 0o777
             expected = 0o755 if info.filename.endswith("/") else 0o644
             assert mode == expected, (info.filename, oct(mode))
-        assert zf.read("__main__.py") == b"from bp.cli import entry\n\nentry()\n"
+        from scripts.build_pyz import MAIN_PY
+
+        assert zf.read("__main__.py") == MAIN_PY.encode("utf-8")
 
 
 def test_committed_pyz_matches_fresh_build(tmp_path):

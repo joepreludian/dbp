@@ -17,7 +17,18 @@ from pathlib import Path
 
 SHEBANG = b"#!/usr/bin/env python3\n"
 FIXED_DATE_TIME = (2000, 1, 1, 0, 0, 0)
-MAIN_PY = "from bp.cli import entry\n\nentry()\n"
+# The version check comes before importing bp.cli, which does not even parse on
+# Python 3.6: a SessionStart hook must stay silent on any old Python.
+MAIN_PY = (
+    "import sys\n"
+    "\n"
+    "if sys.version_info < (3, 10) and sys.argv[1:2] == [\"hook\"]:\n"
+    "    sys.exit(0)\n"
+    "\n"
+    "from bp.cli import entry\n"
+    "\n"
+    "entry()\n"
+)
 FILE_MODE = 0o644
 DIR_MODE = 0o755
 PACKAGE = "bp"
