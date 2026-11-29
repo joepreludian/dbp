@@ -6,6 +6,8 @@ All notable changes to Beautiful Prompter are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-29
+
 Upgrading from 0.5.1: prompts saved by 0.5.1 stay in the browser's storage
 and are not shown by this version. Send or copy them before updating.
 
@@ -29,6 +31,10 @@ and are not shown by this version. Send or copy them before updating.
 - bp no longer sits for many seconds before printing its URL on machines that
   are slow to look up the name of the listening address, such as GitHub's
   macOS runners.
+- An answer that ends in half an emoji (a lone surrogate) no longer crashes
+  bp; the broken character is written as `?`.
+- A Send that reaches bp just as its timeout or a signal ends the wait is
+  refused, instead of being told "sent" while bp exits without the answer.
 
 ## [0.5.1] - 2026-11-28
 
