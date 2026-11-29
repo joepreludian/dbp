@@ -50,3 +50,9 @@ def test_skill_describes_tabs_not_live_preview():
     text = _skill()
     assert "live preview" not in text
     assert "Preview tab" in text
+
+
+def test_skill_says_unsent_text_is_kept_by_bp():
+    skill = _skill()
+    assert "saved by bp as they type" in skill and "saved in their browser" not in skill
+    assert '"Unsent"' in skill

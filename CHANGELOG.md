@@ -6,6 +6,25 @@ All notable changes to Beautiful Prompter are recorded here. The format follows
 
 ## [Unreleased]
 
+Upgrading from 0.5.1: prompts saved by 0.5.1 stay in the browser's storage
+and are not shown by this version. Send or copy them before updating.
+
+### Changed
+- Unsent prompts are saved by the bp process to files in
+  `~/.local/state/beautiful-prompter/drafts` (under `XDG_STATE_HOME` when
+  set) instead of the browser's storage. The list no longer depends on the
+  browser, the host name in the address bar or a fixed port: there is one
+  per machine and user.
+- A new BP opens on the Unsent list when there is a prompt to pick up, and
+  the list has a "New prompt" button.
+- A prompt whose tab was closed can be picked from another BP at once, even
+  while its bp process is still waiting.
+
+### Removed
+- `--store-port` is now a usage error and `BP_STORE_PORT` is ignored.
+- The store page, its port 27182 and the key file
+  `~/.local/state/beautiful-prompter/store.key`, which can be deleted.
+
 ### Fixed
 - bp no longer sits for many seconds before printing its URL on machines that
   are slow to look up the name of the listening address, such as GitHub's
