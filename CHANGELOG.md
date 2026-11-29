@@ -6,6 +6,8 @@ All notable changes to Beautiful Prompter are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-29
+
 ### Added
 - A `SessionStart` hook (`bp hook`). When a session starts and after
   `/clear` it shows `Say "open bp" to write your prompt in Beautiful
