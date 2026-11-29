@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import queue
+import select
 import threading
+import time
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
@@ -17,6 +20,8 @@ from bp.store import StoreListener
 
 MAX_BODY_BYTES = 64 * 1024 * 1024
 DRAFT_POSTS = ("/draft", "/drafts/take", "/drafts/park", "/drafts/remove")
+PRESENCE_TICK = 0.1  # seconds between looks at a presence connection
+PRESENCE_PING = 15.0  # seconds of silence before a keep-alive comment
 
 
 @dataclass(frozen=True)
@@ -86,7 +91,57 @@ class _Handler(BaseHTTPRequestHandler):
                 status, reply = HTTPStatus.BAD_REQUEST, {"ok": False, "error": "text must be a string"}
             else:
                 status, reply = HTTPStatus.OK, self._drafts_op(drafts, path, body)
+                if path == "/draft" and reply["ok"]:
+                    tab = body.get("tab")
+                    text = body["text"]
+                    self.server.mirror(text if text.strip() else "", tab if isinstance(tab, str) else None)
         self._send_json(status, reply)
+
+    def _presence(self, tab: str | None) -> None:
+        """A stream that stays open while the tab is: it is what holds the prompt.
+
+        It ends when the tab goes away or the server closes, and carries the text
+        other tabs on this URL save.
+        """
+        server = self.server
+        if server.drafts is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
+            return
+        joined = server.join(tab)
+        if joined is None:
+            self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "already answered"})
+            return
+        key, events = joined
+        self.close_connection = True
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b": open\n\n")
+            self.wfile.flush()
+            last = time.monotonic()
+            while not server.closing.is_set():
+                if select.select([self.connection], [], [], PRESENCE_TICK)[0] and not self.connection.recv(4096):
+                    break  # end of file: the tab is gone
+                wrote = False
+                while True:
+                    try:
+                        text = events.get_nowait()
+                    except queue.Empty:
+                        break
+                    self.wfile.write(b"data: " + json.dumps({"own": text}).encode("ascii") + b"\n\n")
+                    wrote = True
+                if not wrote and time.monotonic() - last >= PRESENCE_PING:
+                    self.wfile.write(b": ping\n\n")
+                    wrote = True
+                if wrote:
+                    self.wfile.flush()
+                    last = time.monotonic()
+        except (OSError, ValueError):
+            pass  # the connection broke, or was closed under us
+        finally:
+            server.leave(key)
 
     @staticmethod
     def _drafts_op(drafts: Drafts, path: str, body: dict) -> dict:
@@ -120,6 +175,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if parts.path == "/drafts":
             self._drafts_list()
+            return
+        if parts.path == "/presence":
+            self._presence(parse_qs(parts.query).get("tab", [None])[0])
             return
         if parts.path != "/":
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
@@ -185,6 +243,36 @@ class _Server(NoLookupHTTPServer):
         self.done = threading.Event()
         self.outcome: Outcome | None = None
         self.guard = threading.Lock()  # the outcome and every change to the drafts folder
+        self.closing = threading.Event()
+        self._presence_lock = threading.Lock()
+        self._presence: dict[int, tuple[str | None, queue.Queue]] = {}
+        self._presence_seq = 0
+
+    def join(self, tab: str | None) -> tuple[int, queue.Queue] | None:
+        """Register one open tab; the first one makes the prompt held. None once closing."""
+        with self._presence_lock:
+            if self.closing.is_set():
+                return None
+            self._presence_seq += 1
+            events: queue.Queue = queue.Queue()
+            self._presence[self._presence_seq] = (tab, events)
+            if len(self._presence) == 1 and self.drafts is not None:
+                self.drafts.hold()
+            return self._presence_seq, events
+
+    def leave(self, key: int) -> None:
+        """Forget one tab; when it was the last, the prompt is free again."""
+        with self._presence_lock:
+            self._presence.pop(key, None)
+            if not self._presence and self.drafts is not None:
+                self.drafts.release()
+
+    def mirror(self, text: str, tab: str | None) -> None:
+        """Hand a saved text to every open tab except the one that saved it."""
+        with self._presence_lock:
+            for other, events in self._presence.values():
+                if tab is None or other != tab:
+                    events.put(text)
 
     def resolve(self, outcome: Outcome) -> bool:
         """Record the outcome if none is recorded yet. First caller wins.
@@ -235,6 +323,7 @@ class PrompterServer:
         if self._closed:
             return
         self._closed = True
+        self._server.closing.set()  # open presence streams end by themselves
         if self._thread is not None:
             self._server.shutdown()
             self._thread.join()

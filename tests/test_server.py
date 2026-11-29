@@ -1,6 +1,7 @@
 import json
 import os
 import socket
+import time
 import urllib.error
 import urllib.request
 
@@ -283,3 +284,105 @@ def test_a_failed_save_is_reported_and_the_server_keeps_working(dsrv, tmp_path):
         os.chmod(tmp_path, 0o700)
     assert post(dsrv, "/draft", {"k": "tok-123", "text": "x"}) == (200, {"ok": True})
     assert post(dsrv, "/answer", {"k": "tok-123", "text": "x"})[0] == 200
+
+
+class Stream:
+    """One raw presence connection."""
+
+    def __init__(self, srv, tab, token="tok-123"):
+        self.sock = socket.create_connection(("127.0.0.1", srv.port), timeout=5)
+        self.sock.sendall(f"GET /presence?k={token}&tab={tab} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        self.buf = b""
+
+    def read_until(self, marker, timeout=3.0):
+        self.sock.settimeout(0.1)
+        deadline = time.monotonic() + timeout
+        while marker not in self.buf and time.monotonic() < deadline:
+            try:
+                chunk = self.sock.recv(4096)
+            except socket.timeout:
+                continue
+            if not chunk:
+                break
+            self.buf += chunk
+        return marker in self.buf
+
+    def close(self):
+        self.sock.close()
+
+
+def until(check, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.02)
+    return check()
+
+
+def test_presence_is_an_event_stream(dsrv):
+    s = Stream(dsrv, "a")
+    try:
+        assert s.read_until(b": open\n\n")
+        head = s.buf.split(b"\r\n\r\n")[0].lower()
+        assert b" 200 " in head and b"content-type: text/event-stream" in head
+        assert b"cache-control: no-store" in head and b"content-length" not in head
+    finally:
+        s.close()
+
+
+def test_an_open_tab_holds_the_prompt_and_a_closed_one_lets_go(dsrv, tmp_path):
+    marker = tmp_path / f"{OWN}.open"
+    assert not marker.exists()
+    one, two = Stream(dsrv, "a"), Stream(dsrv, "b")
+    assert one.read_until(b": open") and two.read_until(b": open")
+    assert until(marker.exists)
+    one.close()
+    time.sleep(0.5)
+    assert marker.exists()                       # the other tab is still open
+    two.close()
+    assert until(lambda: not marker.exists())    # the last one closed: free within a moment
+
+
+def test_a_save_reaches_the_other_tabs_on_the_same_url(dsrv):
+    one, two = Stream(dsrv, "a"), Stream(dsrv, "b")
+    try:
+        assert one.read_until(b": open") and two.read_until(b": open")
+        post(dsrv, "/draft", {"k": "tok-123", "text": "héllo\nline", "tab": "a"})
+        assert two.read_until(b"}\n\n")                             # one whole event has arrived
+        event = two.buf.split(b"data: ", 1)[1].split(b"\n\n", 1)[0]
+        assert json.loads(event.decode("utf-8")) == {"own": "héllo\nline"}
+        assert not one.read_until(b"data: ", timeout=0.6)           # never echoed to the sender
+        post(dsrv, "/draft", {"k": "tok-123", "text": "  ", "tab": "b"})
+        assert one.read_until(b'data: {"own": ""}')                 # blank is mirrored as empty
+    finally:
+        one.close()
+        two.close()
+
+
+def test_presence_needs_the_token_and_drafts(dsrv, srv):
+    assert get(dsrv, "/presence?tab=a")[0] == 403 and get(dsrv, "/presence?k=wrong&tab=a")[0] == 403
+    assert get(srv, "/presence?k=tok-123&tab=a")[0] == 404
+
+
+def test_closing_the_server_does_not_wait_for_open_tabs(tmp_path):
+    server = PrompterServer(dict(CFG), "127.0.0.1", 0, drafts=Drafts(tmp_path, OWN, ORIGIN))
+    server.start()
+    s = Stream(server, "a")
+    assert s.read_until(b": open") and until((tmp_path / f"{OWN}.open").exists)
+    began = time.monotonic()
+    server.close()
+    assert time.monotonic() - began < 2
+    assert not (tmp_path / f"{OWN}.open").exists()
+    s.close()
+
+
+def test_the_outcome_ends_the_wait_with_a_tab_still_open(dsrv, tmp_path):
+    s = Stream(dsrv, "a")
+    assert s.read_until(b": open")
+    post(dsrv, "/draft", {"k": "tok-123", "text": "kept"})
+    assert post(dsrv, "/cancel", {"k": "tok-123"})[0] == 200
+    began = time.monotonic()
+    assert dsrv.wait(5).kind == "cancel" and time.monotonic() - began < 2
+    assert not (tmp_path / f"{OWN}.open").exists() and (tmp_path / f"{OWN}.json").exists()
+    s.close()
