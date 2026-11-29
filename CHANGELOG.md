@@ -6,6 +6,22 @@ All notable changes to Beautiful Prompter are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- A `SessionStart` hook (`bp hook`). When a session starts and after
+  `/clear` it shows `Say "open bp" to write your prompt in Beautiful
+  Prompter.`, and it tells Claude to offer BP after writing a document.
+- `bp auto-show [on|off]`: say "always" to the offer and documents open in
+  BP without asking, on that machine, until you say to stop. The setting is
+  kept in `~/.local/state/beautiful-prompter/settings.json`.
+- The show page has Preview and Raw tabs, a Copy raw button (with a fallback
+  for plain-http addresses) and a Download button.
+
+### Changed
+- The skill offers BP in one line after a document and never waits for an
+  answer. With auto-show on it opens the document itself, and a newer
+  document replaces a page it opened that is still waiting.
+- The show page's file path is a fixed line under the tabs.
+
 ## [0.6.0] - 2026-11-29
 
 Upgrading from 0.5.1: prompts saved by 0.5.1 stay in the browser's storage

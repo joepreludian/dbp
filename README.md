@@ -3,11 +3,12 @@
 A Claude Code plugin with a tiny command-line tool, `bp`, that opens a local
 web page, blocks until you answer, prints the answer and exits. Two modes:
 `bp write` gives you a centered markdown editor with a Preview tab to compose a prompt;
-`bp show FILE` renders a markdown file for review with an answer box below.
+`bp show FILE` renders a markdown file for review with an answer box below,
+with a Raw tab and buttons to copy the raw text or download the file.
 One process per call, standard library only, Python 3.10 or newer. The header
 shows the folder, repository and branch the process was started in.
 
-Say "open in bp" in Claude Code and the agent opens the editor for you. After
+Say "open bp" in Claude Code and the agent opens the editor for you. After
 the agent writes a long document, it offers to show it there for review.
 
 ## Install
@@ -32,11 +33,52 @@ The plugin runs `bin/bp.pyz` with your `python3`. Nothing else to install.
 ```
 python3 bin/bp.pyz write [--output FILE] [--timeout SECONDS] [--no-open] [--title TEXT]
 python3 bin/bp.pyz show FILE [--output FILE] [--timeout SECONDS] [--no-open] [--title TEXT]
+python3 bin/bp.pyz auto-show [on|off]
+python3 bin/bp.pyz hook
 ```
 
 The URL is printed on stderr. The answer goes to stdout, and to `--output`
 when given. Exit codes: 0 answer, 1 cancelled, 2 usage error, 124 timeout,
 130 interrupted.
+
+### The show page
+
+The document has two tabs: Preview (rendered markdown) and Raw (the file's
+exact text, read-only). Files that are not markdown show Raw only.
+
+- **Copy raw** copies the file's text. On a plain-http address (see "Remote
+  browsers") the browser may refuse; the page then tries the older copy
+  command, and if that fails too it selects the text on Raw and tells you to
+  press Cmd/Ctrl+C.
+- **Download** saves the file under its own name, byte for byte.
+
+An answer is always expected: Send stays disabled while the box is empty.
+Cancel leaves without one.
+
+### Suggestions and auto-show
+
+The plugin has a `SessionStart` hook that runs `bp hook`. When a session
+starts, and after `/clear`, the terminal shows:
+
+```
+⎿  SessionStart:startup says: Say "open bp" to write your prompt in Beautiful Prompter.
+```
+
+(The `SessionStart:startup says:` part is Claude Code's.) The hook also
+tells Claude to end a message that delivers a document (a spec, a plan, a
+report, a long text) with a one-line offer to show it in BP. It never waits
+for an answer to that offer.
+
+Say "always" to the offer and Claude runs `bp auto-show on`: from then on it
+opens documents in BP without asking, in every session on that machine. Say
+"stop opening documents in bp" and it runs `bp auto-show off`. With
+auto-show on, a newer document replaces a page Claude opened that is still
+waiting; pages you asked for are never replaced.
+
+The setting is stored in
+`~/.local/state/beautiful-prompter/settings.json` (under `XDG_STATE_HOME`
+when set; the file is mode 0600). Each machine has its own. `bp auto-show`
+with no argument prints the current state.
 
 ### Unsent prompts
 
