@@ -154,6 +154,76 @@
     if (!origin) return "";
     return [origin.path, origin.repo].filter(Boolean).join(" \u00b7 ");
   }
+
+  // One save in flight at a time. push(text) records the newest text; with nothing
+  // in flight it calls send(text), which returns a promise. When that settles and
+  // a different text was pushed meanwhile, the newest one is sent. Saves therefore
+  // never land out of order, and a slow link merges keystrokes by itself.
+  // done(reply, text) follows every send that resolved, fail(text) every one that
+  // rejected; a rejected send is not retried until the next push.
+  function makeSaver(send, done, fail) {
+    var flying = null; // the text being sent, or null
+    var next = null; // the newest text pushed during the flight, or null
+    var waiting = []; // resolvers of idle()
+
+    function settle() {
+      flying = null;
+      if (next !== null) {
+        var text = next;
+        next = null;
+        start(text);
+        return;
+      }
+      var resolvers = waiting;
+      waiting = [];
+      for (var i = 0; i < resolvers.length; i++) resolvers[i]();
+    }
+
+    function start(text) {
+      flying = text;
+      var flight;
+      try {
+        flight = Promise.resolve(send(text));
+      } catch (err) {
+        flight = Promise.reject(err);
+      }
+      flight.then(function (reply) { done(reply, text); }, function () { fail(text); }).then(settle, settle);
+    }
+
+    return {
+      push: function (text) {
+        if (flying === null) start(text);
+        else next = text === flying ? null : text;
+      },
+      busy: function () { return flying !== null; },
+      idle: function () {
+        if (flying === null) return Promise.resolve();
+        return new Promise(function (resolve) { waiting.push(resolve); });
+      }
+    };
+  }
+
+  // What a text saved by another tab on this URL does to this editor: the text to
+  // show, or null to leave the editor alone. The editor follows only while it has
+  // no unsaved change of its own. A whitespace-only editor counts as "".
+  function mirrorText(current, saved, incoming) {
+    var mine = current.trim() ? current : "";
+    if (mine !== saved || incoming === mine) return null;
+    return incoming;
+  }
+
+  // The first list after a page load: what happens to the editor ("fill" it with
+  // the stored text, "park" the stored text and save the editor's, "save" the
+  // editor's, or "keep" as is) and whether the page opens on the Unsent list.
+  function firstStep(own, editorText, others) {
+    var blank = !editorText.trim();
+    var editor = "keep";
+    if (own) editor = blank ? "fill" : (editorText === own.text ? "keep" : "park");
+    else if (!blank) editor = "save";
+    var loadable = false;
+    for (var i = 0; i < others.length; i++) if (!others[i].held) loadable = true;
+    return { editor: editor, unsent: !own && blank && loadable };
+  }
 </script>
 <script>
   var COPY = {

@@ -259,7 +259,7 @@ function loadPageLib() {
   const context = vm.createContext({});
   vm.runInContext(match[1], context, { filename: "page.html#bp-lib" });
   const lib = {};
-  for (const name of ["sizeLabel", "whenLabel", "originLabel", "originTitle"]) {
+  for (const name of ["sizeLabel", "whenLabel", "originLabel", "originTitle", "makeSaver", "mirrorText", "firstStep"]) {
     if (typeof context[name] !== "function") throw new Error(`bp-lib has no function ${name}`);
     lib[name] = context[name];
   }

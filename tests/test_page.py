@@ -372,7 +372,7 @@ def test_pure_helpers_live_in_their_own_block():
     start = html.index('<script id="bp-lib">')
     lib = html[start:html.index("</script>", start)]
     assert start < html.rindex("<script>")
-    for name in ("sizeLabel", "whenLabel", "originLabel", "originTitle"):
+    for name in ("sizeLabel", "whenLabel", "originLabel", "originTitle", "makeSaver", "mirrorText", "firstStep"):
         assert f"function {name}(" in lib
     assert "document" not in lib and "cfg" not in lib
 
