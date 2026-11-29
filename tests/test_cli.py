@@ -288,3 +288,23 @@ def test_write_config_has_no_store_fields():
     opts = Options("write", None, "127.0.0.1", "localhost", 0, None, None, True, None)
     cfg = build_config(opts, None, "T", context=CTX, saving=True, drafts_dir="/s/drafts")
     assert not {"draft_id", "store_key", "store_port", "store_key_path"} & set(cfg)
+
+
+def test_auto_show_prints_and_sets_state(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    assert main(["auto-show"]) == 0 and capsys.readouterr().out == "auto-show is off\n"
+    assert main(["auto-show", "on"]) == 0 and capsys.readouterr().out == "auto-show is on\n"
+    assert main(["auto-show"]) == 0 and capsys.readouterr().out == "auto-show is on\n"
+    assert main(["auto-show", "off"]) == 0 and capsys.readouterr().out == "auto-show is off\n"
+
+
+def test_auto_show_that_cannot_save_is_exit_2(tmp_path, monkeypatch, capsys):
+    (tmp_path / "beautiful-prompter").write_text("a file where the folder should be")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    assert main(["auto-show", "on"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("bp: cannot save the setting to ") and str(tmp_path) in err
+
+
+def test_auto_show_rejects_other_values(capsys):
+    assert main(["auto-show", "maybe"]) == 2

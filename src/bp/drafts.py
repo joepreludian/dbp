@@ -13,6 +13,8 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+from bp.settings import state_dir
+
 ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 TITLE_MAX = 200
 BEAT_SECONDS = 2.0  # how often a held marker is refreshed
@@ -35,12 +37,7 @@ class DraftError(Exception):
 
 
 def drafts_dir(env: Mapping[str, str]) -> Path:
-    state = env.get("XDG_STATE_HOME")
-    if state:
-        base = Path(state)
-    else:
-        base = Path(env.get("HOME") or Path.home()) / ".local" / "state"
-    return base / "beautiful-prompter" / "drafts"
+    return state_dir(env) / "drafts"
 
 
 def new_id() -> str:

@@ -64,7 +64,26 @@ def build_parser() -> argparse.ArgumentParser:
     show = subs.add_parser("show", help="render a file in the browser and collect an answer")
     show.add_argument("file", type=Path, help="markdown (or text) file to show")
     _add_common(show)
+    auto = subs.add_parser("auto-show", help="open documents in bp without asking: show, or turn on or off")
+    auto.add_argument("state", nargs="?", choices=("on", "off"), help="the new state; without it, print the current one")
     return parser
+
+
+def run_auto_show(state: str | None, env: Mapping[str, str]) -> int:
+    from bp.settings import auto_show, set_auto_show, settings_path
+
+    if state is not None:
+        try:
+            set_auto_show(env, state == "on")
+        except OSError as exc:
+            try:
+                where = str(settings_path(env))
+            except RuntimeError:
+                where = "~/.local/state/beautiful-prompter/settings.json"
+            print(f"bp: cannot save the setting to {where}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+    print(f"auto-show is {'on' if auto_show(env) else 'off'}")
+    return 0
 
 
 def resolve_options(args: argparse.Namespace, env: Mapping[str, str]) -> Options:
@@ -330,6 +349,8 @@ def main(argv: list[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0)
+    if args.mode == "auto-show":
+        return run_auto_show(args.state, os.environ)
     try:
         return run(resolve_options(args, os.environ))
     except UsageError as exc:
