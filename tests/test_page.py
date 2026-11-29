@@ -355,6 +355,7 @@ def test_show_box_has_strip_path_and_panels_in_order():
     raw_tag = section[section.rindex("<textarea", 0, section.index('id="raw"')):]
     raw_tag = raw_tag[:raw_tag.index(">")]
     assert "readonly" in raw_tag and " hidden" in raw_tag
+    assert "resize-none" in raw_tag  # Tailwind's base styles would give it a resize handle
 
 
 def test_show_document_survives_the_embed_byte_for_byte():
